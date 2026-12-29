@@ -16,7 +16,9 @@ L3 的 [models](src/framescope/infrastructure/models) 包管理本地模型。Re
 
 可通过 `Runtime(providers={"backend-name": provider})` 注入其他后端。模型清单的 backend 字段选择实现。Session 的生命周期由调用方的上下文管理器约束。
 
-音频管线由 AudioReader 按源时间戳分块解码。AudioAnalysis 将原采样率的多声道信号交给电平与节奏模块，仅为转录生成 16 kHz 单声道副本。SpeechSession 可替换，模型时间戳统一映射回音轨源时间。
+AudioReader 按源时间戳分块解码。AudioAnalysis 在原采样率下分析电平、节奏、频谱和立体声关系，按需调用 FFmpeg 对所选音轨进行全程响度测量。节奏与结构分析在连续块间保留上下文，遇到时间戳空档时重置。
+
+音频模型通过 SpeechSession、Embedder、AudioMatcher 和 Separator 协议注入。转录和说话人分组使用 16 kHz 单声道，声音语义使用 48 kHz 单声道，分轨适配器接收 44.1 kHz 双声道。结果映射回源时间轴。事件融合分别记录语义区间重叠和起音、拍点相对动作峰值的偏差。
 
 [时序事件融合](src/framescope/fusion/temporal) 直接读取 Report，按源时间、镜头和轨迹关联证据，输出独立的 temporal.events 分析层。它不依赖解码器或推理会话，重复执行时替换已有事件层。
 

@@ -177,3 +177,19 @@ def test_valid_second_nearest_on_same_side_of_gap():
         row("audio.beat", 240000, 250000),
     )
     assert events(r)[0]["data"]["audio_matches"][0]["offset_us"] == -60000
+
+
+def test_visual_sound_windows_do_not_create_sync_evidence():
+    r = report(
+        row("video.shot", 0, 500000),
+        action(),
+        row("audio.semantic.event", 300000, 900000, label="impact", review=True),
+        row("audio.dialogue.turn", 500000, 800000, speaker="SPK_01"),
+    )
+    result = events(r)
+    assert {x["topic"] for x in result} == {"event.action", "event.shot_audio"}
+    a = next(x["data"] for x in result if x["topic"] == "event.action")
+    assert a["audio_matches"] == []
+    assert len(a["audio_context"]) == 1
+    match = a["audio_context"][0]
+    assert match["overlap_us"] == 120000 and match["review"] and match["label"] == "impact"

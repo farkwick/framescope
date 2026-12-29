@@ -1,5 +1,6 @@
 """Local pulse candidates from signal attacks. Do not infer bars or song structure."""
 
+import itertools
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -93,20 +94,81 @@ def pulse(events: list[Attack]) -> tuple[float | None, list[Attack]]:
     return tempo, chosen
 
 
-def rhythm(b: Block) -> Iterator[Finding]:
-    events = attacks(b)
-    bpm, beats = pulse(events)
-    yield Finding(
-        topic="audio.rhythm",
-        span=b.span,
-        kind="inference",
-        data={"bpm_candidate": bpm, "onsets": len(events), "beats": len(beats)},
-    )
-    for kind, items in (("onset", events), ("beat", beats)):
-        for e in items:
-            yield Finding(
-                topic="audio." + kind,
-                kind="inference",
-                span=TimeSpan(start_us=e.time, end_us=min(b.span.end_us, e.time + 10000)),
-                data={"relative_strength": round(e.strength, 5)},
+def boundaries(events: list[Attack]) -> list[int]:
+    """Require sustained, regular intervals on both sides of a tempo change."""
+    gaps = np.diff([x.time for x in events])
+    cuts = [0]
+    for i in range(5, len(gaps) - 4):
+        if i - cuts[-1] < 6 or len(events) - i < 6:
+            continue
+        left, right = gaps[i - 5 : i], gaps[i : i + 5]
+        x, y = float(np.median(left)), float(np.median(right))
+        if min(x, y) < 320000 or max(x, y) > 1020000 or abs(x - y) < 0.08 * max(x, y):
+            continue
+        if max(abs(left - x)) <= 35000 and max(abs(right - y)) <= 35000:
+            cuts.append(i)
+    return cuts + [len(events)]
+
+
+class Rhythm:
+    def __init__(self):
+        self.tail: list[Attack] = []
+        self.end: int | None = None
+        self.padding: np.ndarray | None = None
+
+    def push(self, b: Block) -> Iterator[Finding]:
+        if self.end != b.start_us:
+            self.tail = []
+            self.padding = None
+        # Keep a short spectral history to avoid creating an onset at a block edge.
+        pad = self.padding
+        if pad is not None:
+            joined = Block(
+                b.time(-pad.shape[1]),
+                b.rate,
+                b.stream,
+                np.concatenate((pad, b.samples), axis=1),
             )
+            events = [e for e in attacks(joined) if e.time >= b.start_us]
+        else:
+            events = attacks(b)
+        self.padding = b.samples[:, -max(2, round(b.rate * 0.15)) :].copy()
+        self.end = b.span.end_us
+        if self.tail and events and events[0].time - self.tail[-1].time < 70000:
+            events.pop(0)
+        cuts = boundaries(events)
+        for i, j in itertools.pairwise(cuts):
+            part = events[i:j]
+            start = b.start_us if not i else part[0].time
+            end = self.end if j == len(events) else events[j].time
+            bpm, beats = pulse(part)
+            if i == 0 and 0 < len(part) < 6 and self.tail:
+                old, _ = pulse(self.tail)
+                if old and part[0].time - self.tail[-1].time <= 1.5 * 60e6 / old:
+                    candidate, grid = pulse(self.tail + part)
+                    linked = [e for e in grid if e.time >= start]
+                    if (
+                        len(linked) == len(part)
+                        and candidate
+                        and abs(candidate - old) < old * 0.04
+                    ):
+                        bpm, beats = candidate, linked
+            yield Finding(
+                topic="audio.rhythm",
+                span=TimeSpan(start_us=start, end_us=end),
+                kind="inference",
+                data={"bpm_candidate": bpm, "onsets": len(part), "beats": len(beats)},
+            )
+            for kind, items in (("onset", part), ("beat", beats)):
+                for e in items:
+                    yield Finding(
+                        topic="audio." + kind,
+                        kind="inference",
+                        span=TimeSpan(start_us=e.time, end_us=min(end, e.time + 10000)),
+                        data={"relative_strength": round(e.strength, 5)},
+                    )
+            self.tail = beats[-12:]
+
+
+def rhythm(b: Block) -> Iterator[Finding]:
+    yield from Rhythm().push(b)

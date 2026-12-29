@@ -1,4 +1,4 @@
-"""Audio signal, rhythm and speech analysis."""
+"""Local audio measurement, semantic analysis and source separation."""
 
 from .analysis import AudioAnalysis
 

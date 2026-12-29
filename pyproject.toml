@@ -17,6 +17,7 @@ dependencies = [
 framescope = "framescope.interfaces.cli:app"
 
 [project.optional-dependencies]
+speakers = ["sherpa-onnx>=1.12,<3"]
 speech = ["faster-whisper>=1.2.1,<2"]
 onnx = [
     "onnxruntime>=1.20,<2",

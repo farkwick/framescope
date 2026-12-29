@@ -4,7 +4,7 @@ from pydantic import JsonValue
 
 from framescope.core import TimeSpan
 
-from .index import Index, Row
+from .index import AUDIO_CONTEXT, Index, Row
 
 
 def nearby(index: Index, peak: int, shot: TimeSpan, limit: int) -> list[JsonValue]:
@@ -92,3 +92,28 @@ def phases(index: Index, row: Row) -> list[JsonValue]:
                 }
             )
     return result
+
+
+def sound_context(index: Index, span: TimeSpan) -> list[JsonValue]:
+    """Intervals only. An acoustic tag is not a frame-accurate sync marker."""
+    evidence: list[JsonValue] = []
+    for topic in AUDIO_CONTEXT:
+        for row in index[topic].overlap(span):
+            left = max(row.span.start_us, span.start_us)
+            right = min(row.span.end_us, span.end_us)
+            if any(index["audio.gap"].overlap(TimeSpan(start_us=left, end_us=right))):
+                continue
+            evidence.append(
+                {
+                    "source": row.ref,
+                    "topic": topic,
+                    "label": row.data.get(
+                        "label", row.data.get("speaker", row.data.get("trend"))
+                    ),
+                    "overlap_us": right - left,
+                    "window_us": row.span.end_us - row.span.start_us,
+                    "review": row.data.get("review"),
+                    "relation": "temporal_overlap",
+                }
+            )
+    return evidence

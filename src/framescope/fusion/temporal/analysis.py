@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from framescope.core import Analysis, Finding, Report, TimeSpan
 
 from .index import Index, Row
-from .links import context, nearby, phases
+from .links import context, nearby, phases, sound_context
 
 
 def event(kind: str, span: TimeSpan, source: Row, **data: JsonValue) -> Finding:
@@ -100,6 +100,8 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
                 "speech": [s.ref for s in index["audio.speech.segment"].overlap(span)],
                 "context": context(index, span, row.track, number),
             }
+            if evidence := sound_context(index, span):
+                data["audio_context"] = evidence
             if not actions:
                 yield event("motion", span, row, **data)
                 continue
@@ -144,7 +146,7 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
 
 class TemporalEvents:
     name = "temporal.events"
-    version = "1"
+    version = "2"
 
     def __init__(self, *, tolerance_us: int = 120000):
         if tolerance_us < 0:
@@ -156,6 +158,19 @@ class TemporalEvents:
         base = tuple(a for a in report.analyses if a.analyzer != self.name)
         index = Index(report)
         events = [*visual(index, self.tolerance_us), *sound_events(index)]
+        for shot in index["video.shot"].rows:
+            evidence = sound_context(index, shot.span)
+            if evidence:
+                events.append(
+                    event(
+                        "shot_audio",
+                        shot.span,
+                        shot,
+                        shot=index.shots[shot.ref],
+                        audio_context=evidence,
+                        context=context(index, shot.span, None, index.shots[shot.ref]),
+                    )
+                )
 
         def key(f: Finding) -> tuple[int, int, str]:
             assert f.span

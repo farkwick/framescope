@@ -58,7 +58,7 @@ uv run --extra speech framescope analyze sample.mp4 --video --speech-model ./mod
 | audio.levels / audio.energy | 各声道合并统计的样本峰值与均方根电平，单位 dBFS。零幅度记为 null。`--details` 增加约 100 ms 分辨率的电平曲线 |
 | audio.silence | 20 ms 窗口的 RMS 不高于 −50 dBFS，持续至少 250 ms |
 | audio.near_full_scale | 任意声道样本达到 −0.1 dBFS 的 20 ms 窗口，提示可能过载 |
-| audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和分块 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
+| audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和局部 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
 | audio.speech.segment / audio.speech.word | 转录分段、模型词项及时间戳。词项粒度随模型与语言而异 |
 
 信号和节奏分析只需基础依赖。转录使用可选的 `speech` 依赖和本机 Faster Whisper 目录，至少包含 model.bin、config.json、tokenizer.json。默认 CPU int8、语音活动过滤、自动识别语言。模型需提前备好，分析不联网下载。语音输入为 16 kHz 单声道，反相声道下混可能抵消。跨块语句和节奏可能被截断，复杂节奏可能出现倍速或半速估计。样本峰值不等同于真峰值，RMS 不代表 LUFS。
@@ -74,6 +74,34 @@ findings = list(audio.analyze(Path("sample.mp4")))
 ```
 
 可注入其他实现 `SpeechSession` 的本地后端。其 `transcribe` 接收单声道 float32 样本和可选语言，返回以块起点为零、秒为单位的 Segment 和 Word。引擎负责转回源时间码。
+
+### 音频理解与分轨
+
+```sh
+framescope analyze clip.mp4 --events --audio-profile --loudness
+framescope analyze dialogue.wav --speech-model models/whisper-small --speaker-model models/audio/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx
+framescope analyze music.wav --audio-model models/clap-htsat-unfused
+framescope analyze song.wav --music-stems models/955717e8.safetensors --stems-dir out-music
+framescope analyze film.mp4 --film-stems models/audio/tiger.int8.onnx --stems-dir out-film
+```
+
+- `--rhythm` 在连续输入的短尾块复用前一组拍点，只接受有实际起音支持的结果。局部速度变化需要两侧都有足够规则的起音，时间戳断开后重置，渐变速度、切分节奏和半倍速仍需复核。
+- `--audio-profile` 包含节奏分析。以约 100 ms 窗口计算声道功率谱，按 250 Hz 和 2 kHz 分频。每个解码块汇总 `audio.spectrum`。结合能量和频带变化提议 `audio.structure.section`，输出相对能量、变化量、趋势和峰值窗，不能直接确定主副歌。双声道每秒提供 `audio.stereo` 能量平衡、相关性和单声道抵消风险。
+- `--loudness` 调用 PATH 中的 FFmpeg ebur128，额外解码所选流，报告综合 LUFS、响度范围 LU 和真峰值 dBTP。门限以下综合响度、无法测量的范围和静音真峰值可为空。间断处按实际解码样本计量。
+- `--audio-model` 使用本机 [CLAP](https://huggingface.co/laion/clap-htsat-unfused) 目录，按最长 3 秒窗口比较文本候选与音频的余弦相似度。主类别决定是否展开声音事件、乐器、曲风、音乐感知或说话表达。前两项分差低于 0.03 时标记 review，主类存疑时停止向下推断。该阈值为复核提示，分数未经概率校准。单一主类可能遗漏混音中的弱声源。
+- `--speaker-model` 需要转录及 `speakers` 依赖，支持 [Sherpa 说话人嵌入](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)。从转录分段和词间停顿提取发言，以余弦相似度聚类。短于 0.8 秒的发言保留空编号。多人重叠、跨句切换和跨文件身份不作保证。
+- 分轨二选一。音乐用 [HTDemucs](https://huggingface.co/adefossez/HTDemucs) 四轨 safetensors，影视用 [TIGER DnR](https://huggingface.co/audiojs/tiger-dnr) 三轨 ONNX，后者需要 `onnx` 依赖且输出单声道。输入支持单或双声道。默认输出 44.1 kHz 分轨能量、峰值与活跃占比。指定全新目录时按解码块写 16 位 WAV，文件名含流编号、源起点微秒和轨名。块间独立推理，注意边界、串音及超过满幅的样本。音轨可作为独立输入继续分析。
+- `--events` 额外关联声音语义、段落与匿名发言。镜头和运动事件的 `audio_context` 是区间重叠证据，`audio_matches` 仅表示起音或拍点相对视觉峰值的偏差。两者均不证明因果。
+
+本地模型按需配置，运行时不拉取权重。基础分析不依赖 PyTorch。CLAP 和 HTDemucs 的可选依赖独立安装，以下为 Windows PowerShell 的 Python 3.12 示例，主环境不受影响。使用模型前请核对各自授权。
+
+```powershell
+uv venv --python 3.12 .venv-audio
+uv pip install --python .venv-audio/Scripts/python.exe -r requirements-audio.txt -e ".[speech,onnx,speakers]"
+.venv-audio/Scripts/framescope.exe analyze --help
+```
+
+SDK 可向 `AudioAnalysis` 注入实现 `AudioMatcher`、`Embedder` 和 `Separator` 协议的本地模型。分别使用 matcher、speaker 和 separator 参数。
 
 ## 本地模型管理与推理
 

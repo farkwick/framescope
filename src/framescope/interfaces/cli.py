@@ -27,6 +27,35 @@ def analyze(
     audio: bool = typer.Option(
         False, "--audio", help="Measure audio levels, silence and near-full-scale intervals."
     ),
+    loudness: bool = typer.Option(
+        False, "--loudness", help="Measure integrated LUFS, LRA and true peak with FFmpeg."
+    ),
+    speaker_model: Annotated[
+        Path | None,
+        typer.Option(
+            "--speaker-model", help="Local speaker embedding ONNX, requires --speech-model."
+        ),
+    ] = None,
+    film_stems: Annotated[
+        Path | None,
+        typer.Option(
+            "--film-stems", help="Local TIGER DnR ONNX for dialogue, music and effects."
+        ),
+    ] = None,
+    music_stems: Annotated[
+        Path | None, typer.Option("--music-stems", help="Local HTDemucs safetensors.")
+    ] = None,
+    stems_dir: Annotated[
+        Path | None,
+        typer.Option("--stems-dir", help="Save separated WAV segments into a new directory."),
+    ] = None,
+    audio_model: Annotated[
+        Path | None,
+        typer.Option("--audio-model", help="Local CLAP directory for sound candidates."),
+    ] = None,
+    audio_profile: bool = typer.Option(
+        False, "--audio-profile", help="Analyze spectral energy and music dynamics."
+    ),
     rhythm: bool = typer.Option(
         False, "--rhythm", help="Estimate audio onsets, pulse and tempo."
     ),
@@ -152,20 +181,50 @@ def analyze(
             if not (video or rhythm):
                 raise ValueError("No audio or video streams for events")
             action = action or cinematography or composition or subject_motion
-        audio = audio or rhythm or speech_model is not None
+        rhythm = rhythm or audio_profile
+        if music_stems and film_stems:
+            raise ValueError("Select one separation model per run")
+        if stems_dir and (not (music_stems or film_stems) or stems_dir.exists()):
+            raise ValueError("Expected a separation model and new stems directory")
+        audio = (
+            film_stems is not None
+            or music_stems is not None
+            or audio
+            or audio_model is not None
+            or loudness
+            or rhythm
+            or speech_model is not None
+        )
+        if speaker_model and not speech_model:
+            raise ValueError("--speaker-model requires --speech-model")
         if language is not None and speech_model is None:
             raise ValueError("--language requires --speech-model")
         if audio_stream is not None and not audio:
             raise ValueError("--audio-stream requires audio analysis")
         if audio:
             from framescope.analyzers.audio import AudioAnalysis
+            from framescope.infrastructure.models.acoustic import Clap
+            from framescope.infrastructure.models.cinema import Tiger
+            from framescope.infrastructure.models.speaker import SherpaSpeaker
+            from framescope.infrastructure.models.stems import HTDemucs
 
+            separator = None
+            if music_stems:
+                separator = HTDemucs(music_stems)
+            elif film_stems:
+                separator = Tiger(film_stems)
             speech = Runtime().speech(speech_model) if speech_model else None
             analyzers.append(
                 AudioAnalysis(
                     stream_index=audio_stream,
                     details=details,
                     beats=rhythm,
+                    profile=audio_profile,
+                    meter=loudness,
+                    separator=separator,
+                    stems_dir=stems_dir,
+                    matcher=Clap(audio_model) if audio_model else None,
+                    speaker=SherpaSpeaker(speaker_model) if speaker_model else None,
                     speech=speech,
                     language=language,
                 )

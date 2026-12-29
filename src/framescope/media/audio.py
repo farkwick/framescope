@@ -29,12 +29,15 @@ class Block:
         return TimeSpan(start_us=self.start_us, end_us=self.time(self.samples.shape[1]))
 
     def mono16(self) -> np.ndarray:
+        return self.mono(16000)
+
+    def mono(self, rate: int) -> np.ndarray:
         mono = self.samples.mean(axis=0, dtype=np.float32)
-        if self.rate == 16000:
+        if self.rate == rate:
             return mono
         frame = av.AudioFrame.from_ndarray(mono[None, :], format="fltp", layout="mono")
         frame.sample_rate = self.rate
-        converter = av.AudioResampler(format="fltp", layout="mono", rate=16000)
+        converter = av.AudioResampler(format="fltp", layout="mono", rate=rate)
         outputs = converter.resample(frame) + converter.resample(None)
         return (
             np.concatenate([x.to_ndarray()[0] for x in outputs])

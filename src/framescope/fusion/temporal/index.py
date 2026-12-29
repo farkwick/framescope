@@ -42,7 +42,19 @@ class Series:
                 yield row
 
 
+AUDIO_CONTEXT = (
+    "audio.semantic.source",
+    "audio.semantic.event",
+    "audio.semantic.music_affect",
+    "audio.semantic.vocal_delivery",
+    "audio.semantic.instrument",
+    "audio.semantic.genre",
+    "audio.structure.section",
+    "audio.dialogue.turn",
+)
+
 TOPICS = {
+    *AUDIO_CONTEXT,
     "video.shot",
     "video.tracking.track",
     "video.tracking.gap",
