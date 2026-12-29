@@ -1,0 +1,330 @@
+import sys
+from contextlib import ExitStack
+from functools import partial
+from pathlib import Path
+from typing import Annotated, cast
+
+import typer
+
+from framescope.analyzers.metadata import MediaProbe
+from framescope.core import Analyzer, Engine, Report
+from framescope.infrastructure.models import Device, Runtime
+
+from .models import app as models_app
+
+app = typer.Typer(no_args_is_help=True)
+app.add_typer(models_app, name="models")
+
+
+@app.command()
+def analyze(
+    source: Path,
+    events: bool = typer.Option(
+        False,
+        "--events",
+        help="Fuse available video motion and audio events. Add --action for subject phases.",
+    ),
+    audio: bool = typer.Option(
+        False, "--audio", help="Measure audio levels, silence and near-full-scale intervals."
+    ),
+    rhythm: bool = typer.Option(
+        False, "--rhythm", help="Estimate audio onsets, pulse and tempo."
+    ),
+    audio_stream: int | None = typer.Option(
+        None, "--audio-stream", min=0, help="Absolute audio stream index."
+    ),
+    speech_model: Annotated[
+        Path | None,
+        typer.Option(
+            "--speech-model",
+            help="Local Faster Whisper model directory. Enables transcription.",
+        ),
+    ] = None,
+    language: str | None = typer.Option(
+        None, "--language", help="Speech language code, e.g. zh. Default: auto."
+    ),
+    video: bool = typer.Option(False, "--video", help="Decode and analyze the video stream."),
+    details: bool = typer.Option(
+        False, "--details", help="Include frame measurements or 100 ms audio energy."
+    ),
+    stream_index: int | None = typer.Option(None, "--stream-index", min=0),
+    depth: bool = typer.Option(
+        False, "--depth", help="Enable local relative depth and spatial analysis."
+    ),
+    depth_dir: Annotated[
+        Path | None,
+        typer.Option("--depth-dir", help="Save maps to a new directory. Enables depth."),
+    ] = None,
+    stabilize_depth: bool = typer.Option(
+        False, "--stabilize-depth", help="Enable per-frame motion-compensated relative depth."
+    ),
+    depth_ms: Annotated[
+        int | None,
+        typer.Option(
+            "--depth-ms",
+            min=0,
+            help="Sample interval in ms, 0 for every frame. Default 500, or 0 with stabilization.",
+        ),
+    ] = None,
+    objects: bool = typer.Option(
+        False, "--objects", help="Run object detection and instance segmentation."
+    ),
+    masks_dir: Annotated[
+        Path | None,
+        typer.Option(
+            "--masks-dir", help="Export binary masks in a new directory. Enables objects."
+        ),
+    ] = None,
+    objects_ms: Annotated[
+        int | None,
+        typer.Option(
+            "--objects-ms",
+            min=0,
+            help="Sample interval in ms. Defaults to 0 with --track, otherwise 500.",
+        ),
+    ] = None,
+    refine_masks: bool = typer.Option(
+        False, "--refine-masks", help="Recheck sparse masks on enlarged crops. Enables objects."
+    ),
+    semantics: bool = typer.Option(
+        False, "--semantics", help="Describe selected frames and shot windows via local Ollama."
+    ),
+    vision_model: str = typer.Option("qwen3-vl:4b", "--vision-model"),
+    ollama_port: int = typer.Option(11434, "--ollama-port", min=1, max=65535),
+    cinematography: bool = typer.Option(
+        False,
+        "--cinematography",
+        help="Estimate subject scale and camera motion. Add --pose for human framing.",
+    ),
+    composition: bool = typer.Option(
+        False,
+        "--composition",
+        help="Analyze composition per frame and track. Add --pose for person framing.",
+    ),
+    action: bool = typer.Option(
+        False,
+        "--action",
+        help="Analyze within-shot action timing. Enables subject motion. Add --pose for limb motion.",
+    ),
+    pose: bool = typer.Option(
+        False,
+        "--pose",
+        help="Estimate 17 body joints for each detected person. Enables tracking.",
+    ),
+    subject_motion: bool = typer.Option(
+        False,
+        "--subject-motion",
+        help="Measure per-frame motion relative to the background. Enables tracking.",
+    ),
+    track: bool = typer.Option(
+        False, "--track", help="Track instances within each shot. Enables objects."
+    ),
+    track_gap_ms: int = typer.Option(
+        800,
+        "--track-gap-ms",
+        min=0,
+        help="Maximum time between the last observation end and a new detection.",
+    ),
+    score: float = typer.Option(
+        0.5, "--score", help="Object confidence threshold, strictly between 0 and 1."
+    ),
+    device: str = typer.Option("auto", "--device", help="Inference backend: auto, cpu, cuda."),
+):
+    """Inspect a local media file and print a JSON report."""
+    try:
+        analyzers: list[Analyzer] = [MediaProbe()]
+        metadata = None
+        if events:
+            metadata = Engine(analyzers).analyze(source)
+            analyzers = []
+            streams = metadata.analyses[0].findings[0].data["streams"]
+            assert isinstance(streams, list)
+            for stream in streams:
+                if not isinstance(stream, dict):
+                    continue
+                flags = stream.get("disposition")
+                if stream.get("codec_type") == "video" and not (
+                    isinstance(flags, dict) and flags.get("attached_pic")
+                ):
+                    video = True
+                if stream.get("codec_type") == "audio":
+                    rhythm = True
+            if not (video or rhythm):
+                raise ValueError("No audio or video streams for events")
+            action = action or cinematography or composition or subject_motion
+        audio = audio or rhythm or speech_model is not None
+        if language is not None and speech_model is None:
+            raise ValueError("--language requires --speech-model")
+        if audio_stream is not None and not audio:
+            raise ValueError("--audio-stream requires audio analysis")
+        if audio:
+            from framescope.analyzers.audio import AudioAnalysis
+
+            speech = Runtime().speech(speech_model) if speech_model else None
+            analyzers.append(
+                AudioAnalysis(
+                    stream_index=audio_stream,
+                    details=details,
+                    beats=rhythm,
+                    speech=speech,
+                    language=language,
+                )
+            )
+        enrichment = None
+        if semantics:
+            from framescope.analyzers.video.semantics import Semantics
+
+            enrichment = Semantics(Runtime().vision(vision_model, port=ollama_port))
+            video = True
+        elif vision_model != "qwen3-vl:4b" or ollama_port != 11434:
+            raise ValueError("--vision-model and --ollama-port require --semantics")
+        depth = depth or depth_dir is not None or stabilize_depth
+        if depth_ms is None:
+            depth_ms = 0 if stabilize_depth else 500
+        if stabilize_depth and depth_ms:
+            raise ValueError("--stabilize-depth requires --depth-ms 0")
+        subject_motion = subject_motion or action or composition or cinematography
+        track = track or subject_motion or pose
+        if subject_motion and objects_ms:
+            raise ValueError("--subject-motion requires --objects-ms 0")
+        objects = objects or masks_dir is not None or track or refine_masks
+        if not track and track_gap_ms != 800:
+            raise ValueError("--track-gap-ms requires --track")
+        if not depth and depth_ms != 500:
+            raise ValueError("--depth-ms requires --depth")
+        if not objects and (objects_ms is not None or score != 0.5):
+            raise ValueError("--objects-ms and --score require --objects")
+        if objects_ms is None:
+            objects_ms = 0 if track else 500
+        if track and objects_ms > track_gap_ms:
+            raise ValueError("Use --objects-ms no larger than --track-gap-ms")
+        if not 0 < score < 1:
+            raise ValueError("--score must be between 0 and 1, exclusive")
+        if not (depth or objects) and device != "auto":
+            raise ValueError("--device requires --objects or --depth")
+        if masks_dir is not None and masks_dir.exists():
+            raise ValueError("--masks-dir must be a new directory")
+        if masks_dir is not None and depth_dir is not None:
+            a, b = masks_dir.resolve(), depth_dir.resolve()
+            if a.is_relative_to(b) or b.is_relative_to(a):
+                raise ValueError("Choose separate output directories")
+        if depth_dir is not None and depth_dir.exists():
+            raise ValueError("--depth-dir must be a new directory")
+        with ExitStack() as stack:
+            if video or depth or objects:
+                from framescope.analyzers.video.appearance import Appearance
+                from framescope.analyzers.video.camera import Camera
+                from framescope.analyzers.video.color import Color
+                from framescope.analyzers.video.lighting import Lighting
+                from framescope.analyzers.video.motion import Motion
+                from framescope.analyzers.video.quality import Quality
+                from framescope.analyzers.video.saliency import Saliency
+                from framescope.analyzers.video.shots import Shots
+                from framescope.pipeline import VideoAnalysis
+
+                processors = []
+                if objects:
+                    from framescope.analyzers.video.objects import MODEL_KEY as OBJECT_KEY
+                    from framescope.analyzers.video.objects import Objects
+
+                    model = stack.enter_context(
+                        Runtime().open(OBJECT_KEY, device=cast(Device, device))
+                    )
+                    pose_session = None
+                    if pose:
+                        from framescope.analyzers.video.pose import MODEL_KEY as POSE_KEY
+
+                        pose_session = stack.enter_context(
+                            Runtime().open(POSE_KEY, device=cast(Device, device))
+                        )
+                    processors.append(
+                        partial(
+                            Objects,
+                            model,
+                            pose_session=pose_session,
+                            interval_us=objects_ms * 1000,
+                            threshold=score,
+                            directory=masks_dir,
+                            details=details,
+                            track=track,
+                            subject_motion=subject_motion,
+                            composition=composition,
+                            cinematography=cinematography,
+                            action=action,
+                            refine_masks=refine_masks,
+                            max_gap_us=track_gap_ms * 1000,
+                        )
+                    )
+                if depth:
+                    from framescope.analyzers.video.depth import MODEL_KEY, Depth
+
+                    session = stack.enter_context(
+                        Runtime().open(MODEL_KEY, device=cast(Device, device))
+                    )
+                    processors.append(
+                        partial(
+                            Depth,
+                            session,
+                            interval_us=depth_ms * 1000,
+                            directory=depth_dir,
+                            stabilize_depth=stabilize_depth,
+                        )
+                    )
+
+                analyzers.append(
+                    VideoAnalysis(
+                        Shots,
+                        partial(Appearance, per_frame=details),
+                        partial(Quality, per_frame=details),
+                        partial(Motion, per_frame=details),
+                        partial(Camera, per_frame=details),
+                        partial(Color, per_frame=details),
+                        partial(Lighting, per_frame=details),
+                        partial(Saliency, per_frame=details),
+                        *processors,
+                        stream_index=stream_index,
+                        enrich=enrichment,
+                    )
+                )
+            elif details and not audio:
+                raise ValueError("--details requires --video or --audio")
+            elif stream_index is not None:
+                raise ValueError("--stream-index requires --video")
+            report = Engine(analyzers).analyze(source)
+            if metadata is not None:
+                from framescope.fusion import TemporalEvents
+
+                report = TemporalEvents().fuse(
+                    Report(source=report.source, analyses=metadata.analyses + report.analyses)
+                )
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    _output(report)
+
+
+@app.command("events")
+def fuse_events(source: Path, tolerance_ms: int = typer.Option(120, "--tolerance-ms", min=0)):
+    """Build a temporal layer from an existing FrameScope JSON report offline."""
+    from framescope.fusion import TemporalEvents
+
+    try:
+        report = Report.model_validate_json(source.read_bytes())
+        _output(TemporalEvents(tolerance_us=tolerance_ms * 1000).fuse(report))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        typer.echo(f"Cannot fuse report: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+def _output(report: Report) -> None:
+    payload = report.model_dump_json(indent=2)
+    # Windows pipes can default to a legacy local code page.
+    typer.echo(payload if sys.stdout.isatty() else payload.encode("utf-8"))
+
+
+@app.command()
+def schema():
+    """Print the JSON Schema of a report."""
+    import json
+
+    typer.echo(json.dumps(Report.model_json_schema(), indent=2))

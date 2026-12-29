@@ -1,0 +1,10 @@
+{
+  "name": "rtmpose-m",
+  "version": "45e294d0",
+  "task": "human-pose",
+  "backend": "onnx",
+  "license": "Apache-2.0",
+  "sha256": "5c0a4bf67953e6d2ac43ce15e77dc9d5d354ae18430a47d2c5963a7bc5683e3c",
+  "size_bytes": 54330655,
+  "url": "https://huggingface.co/michele-xilo/rtmpose-onnx/resolve/45e294d0608924decde18281199629dc61f4bf53/rtmpose_m_simcc_aic_coco_256x192.onnx"
+}

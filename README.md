@@ -1,0 +1,417 @@
+# FrameScope · 帧洞察
+
+本地多媒体分析引擎，提供媒体探测、镜头与主体分析、视觉语义、音频信号分析、节奏估计和语音转录。
+
+## 快速开始
+
+使用 Python 3.11+、uv。运行内置分析器需要将 FFmpeg 的 ffprobe 加入 PATH。
+
+```sh
+uv sync --locked
+uv run framescope analyze sample.mp4
+uv run framescope analyze sample.mp4 --video
+uv run framescope analyze sample.mp4 --video --details
+uv run framescope schema
+uv run pytest
+```
+
+## 时序事件
+
+```sh
+framescope analyze input.mp4 --events
+framescope analyze input.mp4 --events --action --cinematography --semantics
+framescope events previous.json --tolerance-ms 120
+```
+
+`--events` 按文件中实际存在的流启用视频基础分析和音频节奏分析。只有音频或只有视频也可用。加 `--action` 使用逐帧主体追踪与运动，`--pose` 补充肢体运动，`--cinematography` 提供峰值景别和运镜，`--semantics` 关联已采样的场景描述，`--speech-model` 提供转录。模型要求见各模块说明。仅处理现有报告可运行 `framescope events`，不会解码或调用模型，也不会补齐报告未包含的分析项。
+
+```python
+from pathlib import Path
+from framescope import Report
+from framescope.fusion import TemporalEvents
+
+report = Report.model_validate_json(Path("previous.json").read_bytes())
+result = TemporalEvents(tolerance_us=120_000).fuse(report)
+```
+
+结果保留原始分析并重建 `temporal.events`。事件按源时间排序，起点包含、终点不包含。事件编号在当前报告内有效，来源如 `video.analysis#42` 指该分析器 findings 中下标 42 的记录。
+
+- `event.action` 是镜头内单条轨迹的连续运动区间，包含阶段、峰值、转向与冲击候选。`open_start` 和 `open_end` 表示对应边界以外缺少足够观测。动作峰值是运动强度峰值，不能直接解释为起跳最高点或落地。
+- `event.track_gap` 保留追踪中断、恢复与遮挡候选。该镜头无主体动作区间时，`event.motion` 提供全画面光流活动区间。
+- `event.speech` 关联语音段与词项。`event.silence` 表示低电平区间。`event.sound` 将相邻间隔不超过 1 秒的起音归组，峰值取相对强度最高的起音。不会推断声源。
+- `audio_matches` 在同一镜头内查找视觉峰值前后默认 120 ms 内最近的起音和拍点。偏差为声音时间减视觉峰值时间，正值代表声音较晚。重叠语音和场景描述仅作上下文。只有语义采样帧落入事件区间时才关联描述。时间接近不证明声画因果关系。
+- `event.summary` 汇总各类候选数。多个主体可同时活动，同一动作在追踪中断后可产生多个候选。
+
+## 音频分析
+
+```sh
+framescope analyze sample.wav --audio --details
+framescope analyze sample.mp4 --rhythm --audio-stream 2
+uv run --extra speech framescope analyze sample.mp4 --video --speech-model ./models/whisper-small --language zh
+```
+
+`--audio` 启用信号分析。`--rhythm` 或 `--speech-model` 会自动启用它。默认选择第一条音轨，`--audio-stream` 指定容器中的绝对流编号，可与视频的 `--stream-index` 同时使用。音视频分析结果使用源时间戳，单位微秒，区间含起点、不含终点。音频解码按最多 30 秒分块，时间戳断开时重新分块。
+
+| 主题 | 内容 |
+| --- | --- |
+| audio.timeline / audio.gap | 采样率、声道、实际样本数、时间范围与时间戳空档 |
+| audio.levels / audio.energy | 各声道合并统计的样本峰值与均方根电平，单位 dBFS。零幅度记为 null。`--details` 增加约 100 ms 分辨率的电平曲线 |
+| audio.silence | 20 ms 窗口的 RMS 不高于 −50 dBFS，持续至少 250 ms |
+| audio.near_full_scale | 任意声道样本达到 −0.1 dBFS 的 20 ms 窗口，提示可能过载 |
+| audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和分块 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
+| audio.speech.segment / audio.speech.word | 转录分段、模型词项及时间戳。词项粒度随模型与语言而异 |
+
+信号和节奏分析只需基础依赖。转录使用可选的 `speech` 依赖和本机 Faster Whisper 目录，至少包含 model.bin、config.json、tokenizer.json。默认 CPU int8、语音活动过滤、自动识别语言。模型需提前备好，分析不联网下载。语音输入为 16 kHz 单声道，反相声道下混可能抵消。跨块语句和节奏可能被截断，复杂节奏可能出现倍速或半速估计。样本峰值不等同于真峰值，RMS 不代表 LUFS。
+
+```python
+from pathlib import Path
+from framescope.analyzers.audio import AudioAnalysis
+from framescope.infrastructure.models import Runtime
+
+session = Runtime().speech(Path("models/whisper-small"))
+audio = AudioAnalysis(speech=session, language="zh", beats=True, details=True)
+findings = list(audio.analyze(Path("sample.mp4")))
+```
+
+可注入其他实现 `SpeechSession` 的本地后端。其 `transcribe` 接收单声道 float32 样本和可选语言，返回以块起点为零、秒为单位的 Segment 和 Word。引擎负责转回源时间码。
+
+## 本地模型管理与推理
+
+基础分析不需要推理依赖。使用单文件 ONNX 模型时，CPU 环境选 `uv sync --extra onnx`，已配置兼容 NVIDIA 驱动及 CUDA 运行库的环境选 `uv sync --extra cuda`。两种依赖互斥。运行时给 uv run 指定对应的 extra。
+
+以下 PowerShell 示例使用本地生成的向量加法模型，验证注册、导入、校验、加载和真实推理。示例模型只用于检查推理链路。
+
+```powershell
+uv run --extra onnx python examples/models/demo.py
+$env:FRAMESCOPE_MODEL_DIR = "$PWD/output/model-demo/cli-cache"
+uv run --extra onnx framescope models register output/model-demo/double.json
+uv run --extra onnx framescope models install double@1 --source output/model-demo/double.onnx --offline
+uv run --extra onnx framescope models list --task smoke-test
+uv run --extra onnx framescope models verify double@1
+uv run --extra onnx framescope models inspect double@1 --device cpu
+```
+
+默认目录为 `~/.framescope/models`。可通过环境变量 FRAMESCOPE_MODEL_DIR 或 SDK 的 Registry(root) 指定目录。用 `framescope models schema` 导出清单规范。清单包含 name、version、task、backend、license、sha256、size_bytes 和可选 HTTPS url。同名同版本不允许修改，多个版本可同时注册。许可证字段记录发布方声明，使用及分发前需自行确认授权范围。
+
+只有明确执行 install 且未指定本地文件时，才会从清单地址下载缺失或损坏的权重。使用 --offline 禁止下载。安装先写临时文件，大小和 SHA-256 均通过后再替换缓存。加载前再次校验。请从可信来源取得模型和清单；摘要校验仅验证文件是否与清单一致。
+
+```python
+import numpy as np
+from framescope.infrastructure.models import Runtime
+
+with Runtime().open("double@1", device="auto") as session:
+    result = session.run({"x": np.array([1, 2], dtype=np.float32)})
+    print(session.device, result["y"])
+```
+
+在同一会话内可重复推理，退出 with 时释放会话引用。auto 优先尝试 CUDA，无法启用时使用 CPU。显式指定 cuda 时，CUDA 后端不可用会报错。设备字段表示会话启用的执行后端，具体算子分配由 ONNX Runtime 决定。可选分析器可捕获 ModelUnavailable 并跳过对应能力。模型文件和推理结果均留在本地。
+
+## 单目相对深度与空间分层
+
+`--stabilize-depth` 自动启用逐帧深度分析，SDK 使用 `Depth(session, stabilize_depth=True)`。仅支持逐帧模式。对相邻帧应用双向光流一致性、颜色与深度差检查，在可靠区域平滑相对深度。明显突变、无效帧或超过 125 ms 的间隔会重置历史。导出的 NPY 仍为模型原始值，PNG、分层和布局指标使用稳定后的相对深度。stabilized_fraction 表示参与平滑的像素比例，不能表示深度准确率。
+
+可选分析器使用 [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf) 的 [ONNX 社区转换版](https://huggingface.co/onnx-community/depth-anything-v2-small/tree/4472b7362082ad9968fee890ca0f1e5aca36b93d)。两者均标注 Apache-2.0。仓库仅提供固定版本和摘要的清单。在项目根目录使用以下命令。
+
+```powershell
+uv run --extra onnx framescope models register manifests/depth-anything-v2-small.json
+uv run --extra onnx framescope models install depth-anything-v2-small@4472b736
+uv run --extra onnx framescope analyze sample.mp4 --depth --device cpu
+uv run --extra onnx framescope analyze sample.mp4 --depth-ms 0 --depth-dir output/sample-depth
+```
+
+- `--depth` 包含基础视频分析，默认每 500 ms 采样。深度、目标和显著性按源时间网格选取到达采样点的首帧，相邻帧明显突变时立即采样并从该帧重新计时。设 `--depth-ms 0` 逐帧推理。`--details` 不改变采样间隔。未指定深度分析时不加载模型。
+- `--depth-dir` 自动启用深度分析。使用新目录，防止覆盖旧结果。每个样本按零起始帧号保存未归一化的 float32 NPY 预测、近白远黑的 16 位 PNG、远中近分区图（0/127/254）和深度突变掩码。图像与分析分辨率对齐，默认宽度上限为 640。模型输入长边为 518，短边按比例取最接近的 14 的倍数。
+- `video.depth` 记录模型版本、设备和有效样本数。`video.depth.frame` 对应被采样的那一帧。相对深度响应越大越近，按帧内第 2 和 98 百分位截断归一化。近纯色输入或响应接近常量时保留 NPY 和原因，跳过分层。
+- `bands` 在归一化轴上等宽分为远、中、近三段。分区内统计面积、平均 RGB、亮度、排除边界后的拉普拉斯方差、显著性权重占比和运动响应。空分区为 null。occupied_bands 只统计面积至少 5% 的分区，不能解释为物体数量。grid_nearness 是从左上起按行排列的九宫格。saliency_center_band 表示全图显著性重心所在的分区。
+- 边界取 5×5 邻域内相对深度极差大于 0.2 的像素，仅作为遮挡线索。layout_change 是相邻采样深度图缩至 32×18 后的平均绝对差，遇到疑似切镜或无效预测时重置。单帧归一化可能产生时序波动，不能换算为米、真实位移或物体速度。
+
+## 目标检测与实例分割
+
+`--refine-masks` 自动启用目标分析，SDK 使用 `Objects(session, refine_masks=True)`。按检测分数优先对稀疏小目标做局部放大推理，每帧最多追加两次。只有唯一同类候选与原掩码 IoU 达到 0.45 才替换掩码。检测框与分类分数保留全图预测，面积、质心、轮廓和追踪特征使用最终掩码。mask_refinement 记录两次预测的一致性和局部分数。refinement_attempts 与 refined_masks 分别统计尝试和替换次数。该模式不能补回首次检测遗漏的实例。
+
+当最高分类分数低于 0.65、前两名差值小于 0.15 或类别与轨迹冲突时，class_review 标记为真。低分、近分或启用 `--details` 时输出 alternative_label、alternative_score 和 score_margin。使用 `--track` 时，suggested_label 在单帧类别异常且轨迹提供支持时取轨迹类别，缺少支持的低分或近分预测返回 null。class_source 记录建议所依据的检测或时序信息。原始分类分数不代表时序建议的置信度。
+
+```shell
+framescope analyze input.mp4 --track --refine-masks --stabilize-depth --details
+```
+
+
+[RF-DETR Seg Nano](https://huggingface.co/Roboflow/rf-detr-seg-nano) 的 [ONNX 转换版](https://huggingface.co/VirnectUnityTeam/RF-DETR-Seg-Nano/tree/f888a9d103dd11befa90a372e064e534351ba191) 标注为 Apache-2.0。仅安装所需模型。转换版输出名与内容错位，适配器按固定版本的三组张量形状解码。
+
+```powershell
+uv run --extra onnx framescope models register manifests/rf-detr-seg-nano.json
+uv run --extra onnx framescope models install rf-detr-seg-nano@f888a9d1
+uv run --extra onnx framescope analyze sample.mp4 --objects --device cpu
+uv run --extra onnx framescope analyze sample.mp4 --masks-dir output/masks --objects-ms 0 --details
+```
+
+- `--objects` 包含基础视频分析，可与 `--depth` 同时使用。默认每 500 ms 采样，明显突变时额外采样。指定 `--objects-ms 0` 逐帧推理。默认 `--score 0.5`，取值在 0 与 1 之间。支持 COCO 80 类，输入缩放为 312×312，结果映射回分析帧。
+- `video.objects` 汇总采样数、累计实例数及类别。`video.objects.frame` 记录当前帧实例、类别 ID、分类分数、归一化检测框（左、上、宽、高）、掩码质心、面积占比、触边状态和显著性占比。实例编号从 1 开始，仅在当前帧有效。累计数会重复计入跨帧出现的对象。
+- `primary_candidate` 为面积占比与显著性占比均值最高的实例编号。缺少显著响应时按面积排序，无实例时为空。该规则只供复核。独立掩码可重叠，显著性占比之和可能超过 1。
+- `--details` 输出简化的归一化外轮廓，细小区域和孔洞应以掩码为准。`--masks-dir` 自动启用目标分析，向新目录写入每个实例的独立 PNG，白色为实例区域。SDK 可用 `framescope.analyzers.video.objects.detect` 对单张 RGB 数组调用模型，或把绑定会话的 `Objects` 工厂传给 VideoAnalysis。
+
+## 镜头内主体追踪
+
+先注册并安装上面的 RF-DETR Seg Nano。追踪复用同一次实例推理。
+
+```powershell
+uv run --extra onnx framescope analyze sample.mp4 --track --device cpu
+uv run --extra onnx framescope analyze sample.mp4 --track --objects-ms 100 --track-gap-ms 800
+```
+
+`--track` 启用目标分析并默认逐帧检测。SDK 对应 `Objects(session, track=True, max_gap_us=800000)`。显式指定采样间隔可减少推理次数。未采样帧不算漏检。检测框按源时间匀速外推，结合位置、框重叠、尺度和掩码内颜色直方图，优先在同一类别内进行一对一匹配。只有连续三帧跨度不超过 250 毫秒、前后类别相同且分数均高出至少 0.1、中间帧分数低于 0.75、框和外观匹配唯一且运动预测一致时，才允许未匹配实例沿用原轨迹。实例的 label 与 score 保留单帧推理值，track_label 表示轨迹类别，轨迹点的 observed_category_id 记录原始类别。镜头边界确定后再关联，跨镜头重新编号。
+
+| 报告 | 字段含义 |
+| --- | --- |
+| video.objects.frame | instance 是帧内编号，track_id 是本次分析中的轨迹编号。primary_track_id 对应当前帧主体候选 |
+| video.tracking | tracks 是轨迹总数，recoveries 是跨检测缺口恢复的次数，class_bridges 是单帧类别异常时沿用轨迹的次数 |
+| video.tracking.track | 每条轨迹包含镜头序号、类别、结束原因、实测轨迹点。center 为归一化掩码质心，box_speed_norm_s 为相邻实测框中心在归一化画面中的每秒位移。match_cost 越小关联代价越低，不是概率 |
+| video.tracking.gap | 从首次漏检采样点起记录缺口。recovered 表示是否恢复。预测框与其他检测框存在明显重叠时标记 occlusion_candidate。缺口内不生成虚构坐标 |
+
+默认从上次实测帧结束时起最多等待 800 ms，超过时限重新编号。轨迹点状态为 new、matched 或 recovered。相似外观、急转、过密人群、漏切和误切都可能影响连续性。轨迹编号仅用于视频内的短时关联，不能作为跨视频身份凭据。
+
+## 主体运动、人体姿态与动作时序
+
+以下模式复用目标检测和镜头内追踪，需要先安装 RF-DETR。人体姿态使用单独的 [RTMPose-m ONNX 模型](https://huggingface.co/michele-xilo/rtmpose-onnx)，按需安装。模型注册只读取清单，安装时下载并校验权重，分析阶段离线运行。
+
+```shell
+framescope analyze input.mp4 --subject-motion
+framescope models register manifests/rtmpose-m.json
+framescope models install rtmpose-m@45e294d0
+framescope analyze input.mp4 --pose
+framescope analyze input.mp4 --action --pose --device cpu
+```
+
+SDK 中 `Objects(detector, subject_motion=True)` 开启主体运动，`Objects(detector, pose_session=pose_model, action=True)` 同时开启三项。会话由调用方通过 Runtime 打开和关闭。单独使用 `--action` 只需目标模型。主体运动和动作分析要求连续帧，不能指定非零 `--objects-ms`。
+
+### 主体运动
+
+- `video.subject_motion.step` 只关联同一轨迹的相邻帧。frame 指后一帧，span 为前一帧起点至后一帧起点的左闭右开区间。速度单位为分析像素/秒，正方向向右、向下。
+- 从前帧特征点中排除膨胀后的实例区域，估计背景相似变换。在主体掩码质心处补偿平移、缩放和旋转。screen_px_s、background_px_s 和 relative_px_s 分别记录屏幕速度、局部背景速度和差值。speed_change_px_s2 表示速率变化，缺少可靠背景时相对速度为空，状态为 unknown。
+- `video.subject_motion.interval` 按轨迹合并连续的 moving、still、unknown 区间。跟随候选要求至少三组相邻帧，且其中至少七成符合背景移动而主体屏幕速度较小的条件。视差、主体遮挡与掩码变化会影响估计，不能换算为真实物理速度。
+
+### 人体姿态
+
+`video.pose.person` 按检测到的 person 框分别推理，以 frame、instance 和 track_id 关联实例。keypoints 使用 COCO 17 点顺序，xy 是整幅分析画面中的归一化坐标。score 取两个 SimCC 轴的峰值中较小者。分数低于 0.3 或超出画面的点不输出坐标，分别标记 low_score、outside。低分不代表确定遮挡。关节夹角单位为度，依赖点失效时返回 null。torso_center 是肩、髋四点平均位置。orientation_candidate 依据肩髋投影推断，镜像画面、遮挡或非直立姿态可能导致误判。
+
+### 动作时序
+
+`video.action.interval` 输出每条轨迹的活动区间和峰值时间。open_start、open_end 表示区间接触连续观测边界，真实起止可能在边界外。缺失帧、不同轨迹或背景补偿失败会打断分析。能量取补偿速率与可用肢体相对躯干速率中的较大值，以画面对角线归一化并进行三点平滑。
+
+`video.action.phase` 提供加速、持续、减速、停顿、准备与收势候选。`video.action.moment` 提供峰值、转向与结合显著性的冲击候选。frame 和 span 与主体运动采用相同约定。`video.action.periodic` 要求至少四个间隔相近的峰值。以上是运动学线索，不能直接确认起跳、落地等动作语义。不同主体的区间可重叠。
+
+## 画面构图分析
+
+```bash
+framescope analyze input.mp4 --composition --pose --device cpu
+```
+
+`--composition` 复用实例分割、逐帧追踪和主体运动，不支持非零采样间隔。SDK 可使用 `Objects(detector, composition=True, pose_session=pose_model)`。姿态模型可选，缺少有效关键点时不推测头脚留白或脸部朝向。
+
+- `video.composition.frame` 给出主体排序、位置、面积、四侧留白、构图候选、显著性重心和分布。坐标从左上角按宽高归一化，帧号从 0 开始，九宫格从左到右逐行编号 0–8。
+- `video.composition.track` 按镜头内连续轨迹汇总重心波动、位置变化、留白和进出画候选。检测中断会拆段。
+- `video.composition.review` 定位运动前方留白不足、头部或关节贴边、关节越界、主要主体持续偏心等复核区间。时间使用微秒，起点包含、终点不包含。
+- `video.composition` 汇总帧数、存在主体的帧数、轨迹数和复核区间数。
+
+显著性是视觉关注的估计，脸部朝向不能确定视线。构图候选和复核提示供人工判断，不作为画面好坏评分。
+
+## 景别与运镜
+
+```bash
+framescope analyze input.mp4 --cinematography --pose --device cpu
+```
+
+SDK 使用 `Objects(detector, cinematography=True, pose_session=pose_model)`。可省略姿态模型。此选项启用逐帧实例分割、跟踪和主体运动，可独立于 `--composition` 使用。
+
+- `video.shot_scale.frame` 输出主要主体的面积、归一化边界、判定依据、原始及平滑景别（远景、全景、中景、近景、特写）。人体可用姿态辅助判断，其他主体按画幅占比估计。未检测到主体时景别为空。同一镜头连续同一主体才比较松紧变化。
+- `video.camera_motion.step` 描述当前帧到下一帧，末帧没有后续帧对。背景位移速度以画宽、画高每秒表示，向右、向下为正。根据邻近最多五个有效帧对估计固定、水平、垂直、推近、拉远等候选，方向与背景位移相反。快速位移及稳定跟随另有候选标记。切镜或证据不足时返回 cut 或 unknown。
+
+景别是相对于当前主体的估计。单目画面不能可靠区分物理推进、光学变焦和后期缩放，快速主体运动也可能影响背景估计。
+
+## 本地视觉语义
+
+启动本地 Ollama，预先安装支持图像的模型。推荐在服务端设定 `OLLAMA_NO_CLOUD=1`。默认使用 127.0.0.1 的 11434 端口和 `qwen3-vl:4b`，可通过 `--ollama-port` 和 `--vision-model` 指定。分析不会拉取模型。
+
+```bash
+framescope analyze clip.mp4 --semantics
+framescope analyze clip.mp4 --semantics --cinematography --ollama-port 11435 --device cpu
+```
+
+第一条命令只需本机视觉服务。第二条另需已安装的实例分割模型，`--device` 仅影响 ONNX。单独使用 `--semantics` 不启用主体追踪。重定向输出使用 UTF-8。
+
+```python
+from pathlib import Path
+from framescope.analyzers.video.motion import Motion
+from framescope.analyzers.video.semantics import Semantics
+from framescope.analyzers.video.shots import Shots
+from framescope.infrastructure.models import Runtime
+from framescope.pipeline import VideoAnalysis
+
+session = Runtime().vision("qwen3-vl:4b", port=11434)
+video = VideoAnalysis(Shots, Motion, enrich=Semantics(session, window_us=4_000_000))
+findings = list(video.analyze(Path("clip.mp4")))
+```
+
+镜头检测结束后，语义模块二次顺序解码同一视频流。每个镜头按源时间划分窗口，默认每 4 秒分段，选取首尾和内部运动峰值帧，缺少有效峰值时选择接近中点的帧。相同帧去重，选帧最长边不超过 448 像素。有多个相隔至少 250 毫秒的内部运动峰值时可补选次峰。使用 `--semantics --cinematography` 时，连续的逐帧追踪结果还会触发主体检测中断、重新检出和轨迹转向的选帧。每窗常规采样最多 7 帧，检测中断不能证明遮挡。
+
+- `video.semantics.frame` 描述代表帧的环境、主体、动作与不确定项。
+- `video.semantics.window` 描述同一镜头内有序画面的变化。仅有单帧时跳过。
+- `video.semantics.detail` 在窗口超出后端单次图片容量时，按时间顺序分组补充描述，附带邻近帧作为参照。
+- `video.semantics.review` 保留冲突依据和补查结果。当前规则针对中文停车或静止描述，要求同一车辆持续作为主要主体，至少 4 个有效运动帧对、覆盖率至少 80%、有效帧对全部移动且方向一致率至少 80%。补查最多一次，缺少新帧或请求失败会标明状态。保留原始描述，交由人工复核。
+- `description` 是模型推断。`evidence` 记录帧号、源时间戳、选帧依据及可用的检测、景别和运镜结果。报告不嵌入图像。稀疏选帧可能错过瞬时动作，时间区间指采样范围，不能当作精确事件边界。
+
+模型未安装、输出截断或结构校验失败时报告错误。SDK 可向 `Semantics` 注入实现 `VisionSession` 的其他本地推理后端。后端提供 `model` 与 `generate(images, prompt, schema)`，接收有序 JPEG 字节列表并返回符合契约的 JSON 字符串。可选的 `max_images` 声明单次图像上限，至少为 2，默认 3。当前 Ollama 适配器每次最多 3 帧，每窗最多 5 次推理，含单帧、主窗口、两组细节和一次冲突补查。
+
+## 添加分析器
+
+实现 name、version 和 analyze(source) 即可。Python SDK 按传入顺序执行，任一分析器失败时抛出异常。CLI 默认只读取元数据，指定 --video 时额外执行全片分析。
+
+```python
+from pathlib import Path
+from framescope import Engine, Finding
+from framescope.analyzers.metadata import MediaProbe
+
+
+class FileSize:
+    name = "example.size"
+    version = "1"
+
+    def analyze(self, source: Path):
+        yield Finding(
+            topic="file.size", kind="observation", data={"bytes": source.stat().st_size}
+        )
+
+
+report = Engine([MediaProbe(), FileSize()]).analyze("sample.mp4")
+print(report.model_dump_json(indent=2))
+```
+
+报告按分析器名称和版本分组。每条结果用 topic 标明主题，data 保存该主题的 JSON 数据。直接观测用 observation，模型推断用 inference，未知置信度留空。时间区间采用源素材呈现时间轴上的微秒值，左闭右开。无区间表示素材级结果。内置分析器保留 FFprobe 原始字段及单位，报告只记录文件名，跨目录使用时需留意同名文件。
+
+## 媒体基础属性
+
+`media.metadata` 的 `data.format` 和 `data.streams` 保留选取的 FFprobe 字段及原始单位。`data.normalized` 提供统一类型和单位，SDK 可用 [MediaMetadata](src/framescope/analyzers/metadata/models.py) 读取。
+
+```python
+from framescope import Engine
+from framescope.analyzers.metadata import MediaMetadata
+from framescope.analyzers.metadata import MediaProbe
+
+report = Engine([MediaProbe()]).analyze("sample.mp4")
+finding = report.analyses[0].findings[0]
+media = MediaMetadata.model_validate(finding.data["normalized"])
+print(media.format_names, media.duration_us, media.size_bytes)
+for stream in media.streams:
+    print(stream.index, stream.type, stream.codec, stream.video, stream.audio)
+```
+
+| 范围 | 标准化属性 |
+| --- | --- |
+| 容器 | 格式别名、文件字节数、码率、起始时间、时长 |
+| 各条流 | 索引、类型、编码、档次、语言、默认与封面标志、码率、位深、起始时间和时长 |
+| 视频 | 原始宽高、旋转角度、像素与显示宽高比、像素格式、场序、平均帧率、帧数、色彩范围、矩阵、传递特性和原色 |
+| 音频 | 采样率、声道数、声道布局、采样格式与每样本位数 |
+
+时间用微秒，码率用 bit/s，采样率用 Hz。流时间优先按原始时间戳和时间基换算，缺失时读取秒值。缺失的数值用 `null` 表示。平均帧率来自 `avg_frame_rate`，不能据此判定恒定或可变帧率。帧数只读取已声明的值。静态图片和封面可能以视频流呈现，封面可通过 `is_attached_picture` 识别。
+
+## 视频分析
+
+默认解码第一条非封面视频流。多流文件可用 `--video --stream-index 1` 指定容器中的流编号。各处理器共享一次 CPU 解码，按原始方向转换为 8 位 RGB，默认等比缩小至宽度不超过 640 像素。
+
+| 报告主题 | 含义 |
+| --- | --- |
+| video.timeline | 解码帧数、源时间区间、最大与最小帧间隔、末帧结束时间是否估算 |
+| video.shot / video.transition | 连续镜头区间与硬切、淡入、淡出、渐变候选。渐变中点作为分段位置 |
+| video.appearance | 按显示时长加权的亮度、对比度、饱和度、RGB 均值、16 桶亮度和 12 桶色相分布 |
+| video.quality | 各技术指标的逐帧算术均值，不计算综合画质分 |
+| video.quality.risk | 风险类型、源时间区间、检测指标、实测值、阈值和影响区域 |
+| video.quality.frame | 详细模式下的逐帧测量值与局部区域数据 |
+| video.motion / video.motion.interval | 稠密光流方向分布、九宫格速度、动静区间及区间内平均速度峰值 |
+| video.camera / video.camera.patterns | 全局位移速度变化、画面变换模式计数、抖动候选 |
+| video.color / video.color.relationship | 按镜头统计的主辅色、颜色分布熵、色彩对比、相邻帧变化、冷暖与配色候选 |
+| video.lighting / video.lighting.key | 暗部、中间调、亮部占比、近黑近白比例、灰度分位间距、九宫格明暗分布及高低调候选 |
+| video.lighting.flicker | 连续反复变亮和变暗的候选区间 |
+
+### 视觉显著性
+
+启用 `--video` 后，`video.saliency` 汇总可定位帧数及显著区域竞争帧数。`video.saliency.frame` 默认约每半秒采样一次，并记录疑似突变帧。`--details` 输出每帧结果。
+
+- 静态图融合 Lab 亮度、色度、多尺度局部纹理和频谱残差。运动图复用前向光流，扣除全局相似变换，估计失败时使用中位位移。无有效帧对或平坦画面时 motion_peak 为空。
+- center 是全图响应平方加权的归一化质心。concentration 用归一化熵的补数表示集中程度。响应过弱时两者为空。regions 按权重排序，最多五个，box 的四个数依次为左、上、宽、高，原点在左上角，坐标相对分析画面归一化。
+- competition 为次高区域与最高区域的权重比，达到 0.6 时标记竞争候选。多个突出区域之间的重心可能落在背景上。这些结果属于视觉线索推断，不代表主体身份或人的真实注视位置。
+
+SDK 可通过回调消费低分辨率热图，最长边为 192 像素。原始矩阵不嵌入报告。
+
+```python
+from functools import partial
+from pathlib import Path
+from framescope.analyzers.video.saliency import Saliency
+from framescope.pipeline import VideoAnalysis
+
+def inspect(image, maps):
+    print(image.index, maps.static.shape, maps.motion is not None, maps.combined.max())
+
+results = list(VideoAnalysis(partial(Saliency, per_frame=True, on_maps=inspect))
+               .analyze(Path("sample.mp4")))
+```
+
+### 技术画质
+
+使用 `--video` 获取风险区间，加上 `--details` 可复核每一帧的指标。SDK 可用 `VideoAnalysis(partial(Quality, thresholds=QualityThresholds(freeze_us=750000), per_frame=True))` 调整冻结检测时长。Quality 与 QualityThresholds 由 `framescope.analyzers.video.quality` 导出。
+
+| 检测范围 | 依据与解释 |
+| --- | --- |
+| 清晰度、模糊、噪声 | 拉普拉斯方差、多尺度 Tenengrad、梯度方向性和高频残差。defocus 与 motion_blur 是候选原因。axis_deg 为模糊轴，从画面右方向顺时针计，周期 180° |
+| 曝光与色偏 | 黑白帧、明暗像素比例、近黑近白比例、低饱和中间调的通道差。白帧可同时满足过曝条件 |
+| 压缩损伤 | 在缩放前的 8 位灰度图上抽取扫描线，检查 8 像素周期边界、阶梯渐变和强边缘两侧的反向振荡。图案与文字也可能触发 |
+| 时序 | 完全相同的相邻帧标记 duplicate。与锚帧的 RGB 平均绝对差不超过 1 且持续至少 0.5 秒时标记 freeze，含锚帧。帧间隔达到最近最多 15 个间隔中位数的 2.5 倍且至少 80 毫秒时标记 cadence_gap，至少需 4 个历史间隔 |
+| 抖动与闪烁 | 全局平移速度连续反向至少三次且各次变化不低于 25 分析像素/秒时提示 shake。flicker 使用光影模块的连续亮度反转规则 |
+
+空间风险合并连续同类区间，value 保留首帧触发值。局部风险的 cells 从左上向右下按行编号 0–8，覆盖高光、暗部、噪声和模糊，区域变化时分段。时序风险的 value 表示持续时间、帧间隔、速度变化峰值或反向次数。静帧设计、可变帧率、色彩风格与复杂纹理需要人工复核。
+
+### 运动与光影指标
+
+指定 `--video --details` 可输出逐帧画面、色彩、光影及相邻帧的运动和几何估计。长视频建议先读取摘要。SDK 可从 `framescope.analyzers.video` 下的 motion、camera、color、lighting 子包分别导入 Motion、Camera、Color、Lighting，按需传入 VideoAnalysis。传入 `partial(Motion, per_frame=True)` 可单独启用运动明细。
+
+- 运动使用 Farnebäck 稠密光流。每个区间从前帧 PTS 延伸到后帧 PTS，跳过疑似画面突变。速度单位为分析分辨率下的像素每秒，速度变化率取相邻区间的平均速率差除以中点时间差。八方向占比从向右开始顺时针排列，以全画面为分母。九宫格从左上起按行排列。
+- 全局几何使用 LK 稀疏跟踪与 RANSAC 相似变换。位移以画面中心为基准，右、下为正，旋转以顺时针为正。compensated_error 为全局配准后重叠区域的灰度平均绝对差除以 255。特征不足时标记 unknown。抖动依据平移速度变化估计，快速变向也可能触发。画面变换无法唯一确定摄影机的物理运动。
+- 色彩在 64×36 缩略图上分为 12 个色相区及 3 个中性色区。主色按显示时长加权，rgb_contrast 为各色区平均 RGB 的加权均方根离差。相邻帧颜色占比的总变差距离越小，色彩分布越稳定。冷暖倾向不代表实际色温。
+- 光影按 8 位灰度 0–63、64–191、192–255 分区，近黑与近白分别为 0–4 和 251–255。闪烁候选要求相邻亮度差至少为全量程的 4%，连续反向至少三次，并排除疑似切镜。指标描述已解码的画面信号，不能据此还原现场照度或传感器动态范围。
+
+亮度取 OpenCV 灰度均值，对比度取帧内灰度标准差，饱和度取 HSV 的 S 均值，均除以 255。直方图按总像素数归一化，色相统计排除低饱和及极暗像素。除压缩损伤和重复帧原分辨率复核外，画质指标针对分析分辨率，重复帧从第二张相同画面开始计。结果仅供复核，不适合直接判废或做 HDR 亮度测量。
+
+```python
+from pathlib import Path
+from functools import partial
+from framescope import Engine
+from framescope.media import VideoReader
+from framescope.pipeline import VideoAnalysis
+from framescope.analyzers.video.appearance import Appearance
+from framescope.analyzers.video.quality import Quality
+from framescope.analyzers.video.shots import Shots
+
+reader = VideoReader(Path("sample.mp4"))
+first = reader.frame(0)
+samples = reader.frames(step=10)
+adaptive = reader.adaptive(max_gap_us=500_000, change=0.1)
+report = Engine([VideoAnalysis(Shots, Appearance, Quality)]).analyze(reader.source)
+```
+
+按帧号读取从头顺序解码。按源时间调用 `reader.at_us(t)` 从关键帧定位，必要时回退到顺序解码。`timeline(reader.frames())` 使用 framescope.media.timeline 中的 timeline 函数按 PTS 建立左闭右开区间，保留负起点和非零起点。缺失或非递增的 PTS 会报错。末帧缺少时长时沿用前一帧间隔并标记估算。DTS 可通过 TimedFrame.dts_us 读取。audio_sample_at 按指定音频起点和采样率计算连续音轨上的样本偏移。
+
+自定义视频处理器实现 push(image) 和 finish()，把创建新实例的工厂传给 VideoAnalysis。传入 `partial(Appearance, per_frame=True)` 可额外输出逐帧统计，报告大小随帧数增长。
+
+## 开发
+
+- src/framescope/core/contracts.py 定义数据契约，engine.py 只依赖分析器协议和契约。
+- 独立分析器放在 analyzers/，模型及外部工具依赖由具体实现管理。仅加载可信的本地代码。
+- 运行 `uv run ruff check .`、`uv run ruff format --check .` 和 `uv run pyright` 检查代码。
+
+[系统架构](ARCHITECTURE.md)
+
+仓库不包含媒体、模型权重或 FFmpeg 二进制文件。
+
+## License
+
+Apache-2.0
+

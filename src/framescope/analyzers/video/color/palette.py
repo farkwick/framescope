@@ -1,0 +1,121 @@
+from collections.abc import Iterator
+from math import log2
+
+import cv2
+import numpy as np
+from pydantic import JsonValue
+
+from framescope.analyzers.video.shots import Shots
+from framescope.core import Finding, TimeSpan
+from framescope.pipeline import Image
+
+
+def distribution(rgb: np.ndarray) -> np.ndarray:
+    # Twelve hue sectors centered on red, orange, yellow, ... plus three neutrals.
+    small = cv2.resize(rgb, (64, 36), interpolation=cv2.INTER_AREA)
+    hue, sat, val = cv2.split(cv2.cvtColor(small, cv2.COLOR_RGB2HSV))
+    labels = (hue + 7) // 15 % 12
+    labels[sat < 32] = 13
+    labels[(sat < 32) & (val > 215)] = 14
+    labels[val < 32] = 12
+    sums = np.zeros((15, 4))
+    bins = labels.ravel().astype(np.intp)
+    sums[:, 0] = np.bincount(bins, minlength=15)
+    for c in range(3):
+        sums[:, c + 1] = np.bincount(bins, weights=small[:, :, c].ravel(), minlength=15)
+    return sums / labels.size
+
+
+def describe(values: np.ndarray, change: float | None) -> dict[str, JsonValue]:
+    weights = values[:, 0]
+    ranks = np.argsort(-weights, kind="stable")
+    palette: list[JsonValue] = []
+    for i in ranks[:5]:
+        if weights[i] < 0.01:
+            break
+        rgb = np.rint(values[i, 1:] / weights[i]).clip(0, 255).astype(int)
+        palette.append(
+            {"hex": "#{:02X}{:02X}{:02X}".format(*tuple(rgb)), "fraction": float(weights[i])}
+        )
+    active = weights[weights > 0]
+    hues = sorted((i for i in range(12) if weights[i] >= 0.08), key=lambda i: -weights[i])
+    separation = None
+    if len(hues) >= 2:
+        gap = abs(hues[0] - hues[1])
+        separation = min(gap, 12 - gap) * 30
+    colors = values[weights > 0, 1:] / active[:, None] / 255
+    spread = np.sqrt(active @ ((colors - active @ colors) ** 2).mean(axis=1))
+    return {
+        "rgb_contrast": float(spread),
+        "palette": palette,
+        "diversity": float(-np.sum(active * np.log2(active)) / log2(15)),
+        "warm_balance": float(weights[:12] @ np.cos(np.deg2rad(np.arange(12) * 30 - 30))),
+        "hue_separation_deg": separation,
+        "mean_adjacent_change": change,
+    }
+
+
+class Color:
+    def __init__(self, *, per_frame: bool = False):
+        self.shots = Shots()
+        self.frames: list[tuple[TimeSpan, np.ndarray]] = []
+        self.per_frame = per_frame
+
+    def push(self, image: Image) -> None:
+        self.shots.push(image)
+        self.frames.append((image.span, distribution(image.rgb).astype(np.float32)))
+
+    def finish(self) -> Iterator[Finding]:
+        cursor = 0
+        for shot in self.shots.finish():
+            span = shot.span
+            if shot.topic != "video.shot" or not span:
+                continue
+            total = np.zeros((15, 4))
+            previous = None
+            count = 0
+            changes = 0.0
+            while cursor < len(self.frames) and self.frames[cursor][0].start_us < span.end_us:
+                frame, bins = self.frames[cursor]
+                duration = frame.end_us - frame.start_us
+                total += bins.astype(float) * duration
+                diff = None
+                if previous is not None:
+                    diff = float(np.abs(previous - bins[:, 0]).sum()) / 2
+                    changes += diff
+                    count += 1
+                if self.per_frame:
+                    yield Finding(
+                        topic="video.color.frame",
+                        kind="observation",
+                        span=frame,
+                        data=describe(bins, diff),
+                    )
+                previous = bins[:, 0]
+                cursor += 1
+            metrics = describe(
+                total / (span.end_us - span.start_us), changes / count if count else None
+            )
+            yield Finding(topic="video.color", kind="observation", span=span, data=metrics)
+            gap = metrics["hue_separation_deg"]
+            balance = metrics["warm_balance"]
+            assert isinstance(balance, float)
+            yield Finding(
+                topic="video.color.relationship",
+                kind="inference",
+                span=span,
+                data={
+                    "temperature": "warm"
+                    if balance > 0.15
+                    else "cool"
+                    if balance < -0.15
+                    else "neutral",
+                    "relationship": None
+                    if gap is None
+                    else "complementary"
+                    if gap == 180
+                    else "analogous"
+                    if gap == 30
+                    else "contrasting",
+                },
+            )

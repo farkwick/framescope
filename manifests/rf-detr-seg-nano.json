@@ -1,0 +1,10 @@
+{
+  "name": "rf-detr-seg-nano",
+  "version": "f888a9d1",
+  "task": "instance-segmentation",
+  "backend": "onnx",
+  "license": "Apache-2.0",
+  "sha256": "8d4ee9744d56cbdfe0de410bd248bbc95362c8709926c079e4ff44645f78df6e",
+  "size_bytes": 122610239,
+  "url": "https://huggingface.co/VirnectUnityTeam/RF-DETR-Seg-Nano/resolve/f888a9d103dd11befa90a372e064e534351ba191/rf-detr-seg-nano.onnx"
+}

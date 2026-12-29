@@ -1,0 +1,1 @@
+"""FrameScope interfaces."""
