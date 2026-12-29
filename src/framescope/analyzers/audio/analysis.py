@@ -100,7 +100,12 @@ class AudioAnalysis:
         yield from levels.finish()
         yield from sections(contour)
         if self.meter:
-            yield loudness(source, stream, TimeSpan(start_us=start, end_us=end))
+            yield loudness(
+                source,
+                stream,
+                TimeSpan(start_us=start, end_us=end),
+                decoded_seconds=count / rate,
+            )
         yield Finding(
             topic="audio.timeline",
             kind="observation",

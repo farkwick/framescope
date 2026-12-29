@@ -1,6 +1,7 @@
 import sys
 from contextlib import ExitStack
 from functools import partial
+from itertools import combinations
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -14,6 +15,19 @@ from .models import app as models_app
 
 app = typer.Typer(no_args_is_help=True)
 app.add_typer(models_app, name="models")
+
+
+def _validate_output_dirs(directories: dict[str, Path | None]) -> None:
+    paths: dict[str, Path] = {}
+    for option, path in directories.items():
+        if path is None:
+            continue
+        if path.exists():
+            raise ValueError(f"--{option} must be a new directory")
+        paths[option] = path.resolve()
+    for (left, a), (right, b) in combinations(paths.items(), 2):
+        if a.is_relative_to(b) or b.is_relative_to(a):
+            raise ValueError(f"Choose separate output directories for --{left} and --{right}")
 
 
 @app.command()
@@ -161,6 +175,9 @@ def analyze(
 ):
     """Inspect a local media file and print a JSON report."""
     try:
+        _validate_output_dirs(
+            {"stems-dir": stems_dir, "masks-dir": masks_dir, "depth-dir": depth_dir}
+        )
         analyzers: list[Analyzer] = [MediaProbe()]
         metadata = None
         if events:
@@ -184,8 +201,8 @@ def analyze(
         rhythm = rhythm or audio_profile
         if music_stems and film_stems:
             raise ValueError("Select one separation model per run")
-        if stems_dir and (not (music_stems or film_stems) or stems_dir.exists()):
-            raise ValueError("Expected a separation model and new stems directory")
+        if stems_dir and not (music_stems or film_stems):
+            raise ValueError("--stems-dir requires --music-stems or --film-stems")
         audio = (
             film_stems is not None
             or music_stems is not None
@@ -261,14 +278,6 @@ def analyze(
             raise ValueError("--score must be between 0 and 1, exclusive")
         if not (depth or objects) and device != "auto":
             raise ValueError("--device requires --objects or --depth")
-        if masks_dir is not None and masks_dir.exists():
-            raise ValueError("--masks-dir must be a new directory")
-        if masks_dir is not None and depth_dir is not None:
-            a, b = masks_dir.resolve(), depth_dir.resolve()
-            if a.is_relative_to(b) or b.is_relative_to(a):
-                raise ValueError("Choose separate output directories")
-        if depth_dir is not None and depth_dir.exists():
-            raise ValueError("--depth-dir must be a new directory")
         with ExitStack() as stack:
             if video or depth or objects:
                 from framescope.analyzers.video.appearance import Appearance

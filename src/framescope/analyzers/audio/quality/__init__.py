@@ -8,7 +8,7 @@ from pathlib import Path
 from framescope.core import Finding, TimeSpan
 
 
-def loudness(source: Path, stream: int, span: TimeSpan) -> Finding:
+def loudness(source: Path, stream: int, span: TimeSpan, *, decoded_seconds: float) -> Finding:
     tool = shutil.which("ffmpeg")
     if not tool:
         raise RuntimeError("--loudness requires ffmpeg with ebur128")
@@ -52,9 +52,7 @@ def loudness(source: Path, stream: int, span: TimeSpan) -> Finding:
         data={
             "stream_index": stream,
             "integrated_lufs": level,
-            "lra_lu": metric("LRA")
-            if level is not None and span.end_us - span.start_us >= 3000000
-            else None,
+            "lra_lu": metric("LRA") if level is not None and decoded_seconds >= 3 else None,
             "true_peak_dbtp": peak,
             "above_full_scale": peak is not None and peak > 0,
             "method": "ffmpeg.ebur128",

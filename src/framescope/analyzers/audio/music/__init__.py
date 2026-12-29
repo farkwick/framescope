@@ -40,7 +40,11 @@ def sections(frames: list[Frame]) -> Iterator[Finding]:
     else:
         cuts = [0]
     cuts.append(len(frames))
-    energy = [float(powers[i:j].mean()) for i, j in itertools.pairwise(cuts)]
+    samples = np.array([f.samples for f in frames])
+    energy = [
+        float(np.average(powers[i:j], weights=samples[i:j]))
+        for i, j in itertools.pairwise(cuts)
+    ]
     highest = max(energy)
     for k, (i, j) in enumerate(itertools.pairwise(cuts)):
         peak = i + int(np.argmax(powers[i:j]))

@@ -17,6 +17,7 @@ class Frame:
     power: float
     centroid: float
     bands: np.ndarray
+    samples: int
 
 
 def features(b: Block) -> Iterator[Frame]:
@@ -38,11 +39,12 @@ def features(b: Block) -> Iterator[Frame]:
             power,
             float(spec @ hz),
             np.bincount(bins, weights=spec, minlength=3),
+            size,
         )
 
 
 def spectrum(frames: list[Frame]) -> Finding:
-    weights = np.array([f.power * (f.span.end_us - f.span.start_us) for f in frames])
+    weights = np.array([f.power * f.samples for f in frames])
     bands = weights @ np.stack([f.bands for f in frames])
     total = float(weights.sum())
     peak = frames[int(np.argmax([f.power for f in frames]))]

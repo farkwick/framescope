@@ -1,8 +1,17 @@
 import numpy as np
+import pytest
 
 from framescope.analyzers.audio.music import sections
 from framescope.analyzers.audio.signal import features
 from framescope.media.audio import Block
+
+
+@pytest.mark.parametrize("tail", [1, 48])
+def test_section_rms_weights_partial_window_by_samples(tail):
+    samples = np.concatenate([np.zeros(4800), np.ones(tail)])
+    frames = list(features(Block(0, 48000, 0, samples[None, :])))
+    (section,) = sections(frames)
+    assert section.data["rms_dbfs"] == round(10 * np.log10(tail / len(samples)), 3)
 
 
 def test_structure():
