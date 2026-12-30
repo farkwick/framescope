@@ -117,3 +117,29 @@ def sound_context(index: Index, span: TimeSpan) -> list[JsonValue]:
                 }
             )
     return evidence
+
+
+def impact_audio(
+    index: Index, time: int, shot: TimeSpan, limit: int
+) -> dict[str, JsonValue] | None:
+    """Require a local onset and a non-ambiguous impact proposal covering both times."""
+    for match in nearby(index, time, shot, limit):
+        if not isinstance(match, dict) or match["topic"] != "audio.onset":
+            continue
+        onset = match["time_us"]
+        assert isinstance(onset, int)
+        point = TimeSpan(start_us=onset, end_us=onset + 1)
+        for label in index["audio.semantic.event"].overlap(point):
+            if (
+                label.data.get("label") == "impact"
+                and label.data.get("review") is False
+                and label.span.start_us <= time < label.span.end_us
+            ):
+                return {
+                    "onset": match["source"],
+                    "semantic_source": label.ref,
+                    "offset_us": onset - time,
+                    "label": "impact",
+                    "time_us": onset,
+                }
+    return None

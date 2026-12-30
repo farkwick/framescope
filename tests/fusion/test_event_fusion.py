@@ -217,3 +217,38 @@ def test_alignment_reports_offsets_and_excludes_only_missing_audio():
         TemporalEvents().fuse(report()).analyses[-1].findings[-1].data["timeline_alignment"]
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "label,review,gap,expected",
+    [
+        ("impact", False, False, True),
+        ("dog", False, False, False),
+        ("impact", True, False, False),
+        ("impact", False, True, False),
+    ],
+)
+def test_impact_requires_onset_and_supported_semantics(label, review, gap, expected):
+    rows = [
+        row("video.shot", 0, 500000),
+        action(),
+        row(
+            "video.action.moment",
+            300000,
+            310000,
+            peak=True,
+            turn=False,
+            track_id=1,
+            impact_candidate=True,
+        ),
+        row("audio.onset", 325000, 330000, relative_strength=1),
+        row("audio.semantic.event", 0, 500000, label=label, review=review),
+    ]
+    if gap:
+        rows.append(row("audio.gap", 310000, 315000))
+    event = next(e for e in events(report(*rows)) if e["topic"] == "event.action")
+    match = event["data"]["moments"][0]["audio_impact_match"]
+    assert bool(match) == expected
+    if expected:
+        assert match["offset_us"] == 25000
+        assert match["semantic_source"] == "fixture#4"

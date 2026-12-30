@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from framescope.core import Analysis, Finding, Report, TimeSpan
 
 from .index import Index, Row
-from .links import context, nearby, phases, sound_context
+from .links import context, impact_audio, nearby, phases, sound_context
 
 
 def event(kind: str, span: TimeSpan, source: Row, **data: JsonValue) -> Finding:
@@ -116,6 +116,11 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
                             "peak": m.data["peak"],
                             "turn": m.data["turn"],
                             "impact_candidate": m.data["impact_candidate"],
+                            "audio_impact_match": impact_audio(
+                                index, m.span.start_us, shot.span, limit
+                            )
+                            if m.data["impact_candidate"]
+                            else None,
                         }
                     )
             if peak is not None:
@@ -172,7 +177,7 @@ def timeline_alignment(index: Index) -> dict[str, JsonValue] | None:
 
 class TemporalEvents:
     name = "temporal.events"
-    version = "3"
+    version = "4"
 
     def __init__(self, *, tolerance_us: int = 120000):
         if tolerance_us < 0:

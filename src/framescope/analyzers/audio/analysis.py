@@ -13,6 +13,7 @@ from .events import classify
 from .levels import Levels
 from .music import sections
 from .quality import loudness
+from .quality.profile import Transients, profile_quality
 from .rhythm import Rhythm
 from .separation import analyze_stems
 from .signal import Frame, features, spectrum
@@ -22,7 +23,7 @@ from .speech import transcribe
 
 class AudioAnalysis:
     name = "audio.analysis"
-    version = "4"
+    version = "5"
 
     def __init__(
         self,
@@ -60,6 +61,7 @@ class AudioAnalysis:
     def analyze(self, source: Path) -> Iterator[Finding]:
         levels = Levels(self.details)
         rhythm = Rhythm()
+        transients = Transients()
         turns = Turns(self.speaker) if self.speaker else None
         contour: list[Frame] = []
         start = end = None
@@ -72,6 +74,7 @@ class AudioAnalysis:
             if end is not None and b.start_us > end:
                 gap_us += b.start_us - end
                 yield from sections(contour)
+                yield from profile_quality(contour)
                 contour.clear()
                 yield Finding(
                     topic="audio.gap",
@@ -87,6 +90,7 @@ class AudioAnalysis:
             if self.profile:
                 frames = list(features(b))
                 yield spectrum(frames)
+                yield from transients.push(b)
                 yield from spatial(b)
                 contour.extend(frames)
             if self.beats:
@@ -103,6 +107,7 @@ class AudioAnalysis:
         assert start is not None and end is not None
         yield from levels.finish()
         yield from sections(contour)
+        yield from profile_quality(contour)
         if self.meter:
             yield loudness(
                 source,

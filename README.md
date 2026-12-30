@@ -84,6 +84,7 @@ framescope analyze dialogue.wav --speech-model models/whisper-small --speaker-mo
 framescope analyze music.wav --audio-model models/clap-htsat-unfused
 framescope analyze song.wav --music-stems models/955717e8.safetensors --stems-dir out-music
 framescope analyze film.mp4 --film-stems models/audio/tiger.int8.onnx --stems-dir out-film
+framescope analyze film.mp4 --events --action --audio-profile --audio-model models/clap-htsat-unfused
 ```
 
 - `--rhythm` 在连续输入的短尾块复用前一组拍点，只接受有实际起音支持的结果。局部速度变化需要两侧都有足够规则的起音，时间戳断开后重置，渐变速度、切分节奏和半倍速仍需复核。
@@ -92,6 +93,10 @@ framescope analyze film.mp4 --film-stems models/audio/tiger.int8.onnx --stems-di
 - `audio.loudness` 的 max_momentary_lufs 和 max_short_term_lufs 为 FFmpeg 每 100 ms 输出的 400 ms 和 3 秒响度窗口最大值。peak_to_loudness_db 为真峰值减综合响度。short_term_windows 统计高于 −120 LUFS 的短期读数。若可用读数少于两个，或响度范围超过短期读数跨度 0.2 LU 以上，lra_review 提示复核。保留原始 lra_lu，避免将极短片段的范围读数直接当作节目动态。
 - `--audio-profile` 还按解码布局对多声道音频的左右对应声道生成 `audio.channel_pair`。例如 FL/FR、BL/BR 和 SL/SR 各自计算，排除中置与 LFE。right_minus_left_db 为右减左 RMS 电平差，negative_correlation 表示去直流后的零延迟相关系数低于 −0.8。相关系数不能确定接线错误。双声道未命名时保留原顺序，并标记 unspecified。多声道布局未知时跳过配对，仍输出各声道电平。audio.timeline 中可查 channel_names、layout_known、decoded_us 和 gap_us。
 - `--events` 在各有一条音视频时间轴时输出 `event.summary.timeline_alignment`。起止差均为音频时间减视频时间，正数表示音频较晚。video_audio_coverage 为视频时长中有音频样本覆盖的比例，扣除重叠区内的音频空档，保留静音。video_end_estimated 提示画面结束时间是否为估计值。时间戳覆盖率无法验证口型或内容同步。
+- `--audio-profile` 输出 `audio.noise_profile`。每段连续音频至少需要 10 个非静音分析窗。在功率最低的 20% 中选取频谱平坦度至少 0.25 的窗口，至少 3 个才估计底噪。用第 90 百分位功率减去底噪功率后与底噪比较，原功率不足底噪 4 倍时 estimated_snr_db 为空。安静的环境声也可能进入估计，不能替代分轨测量。
+- `audio.high_tone` 提示持续至少 5 个完整 100 ms 窗口的同频窄带峰，频率至少 4 kHz，峰及相邻频点合计占比至少 65%。`audio.impulse` 提示峰值至少为 0.25 且比两侧都高至少 20 dB 的孤立 5 ms 窗口。`audio.dropout` 提示两端有信号的 10 至 100 ms 数字零段。后两项按声道输出。提示音、打击声或刻意静音可能触发，需结合时间位置复核。
+- 使用 `--film-stems` 时，`audio.dialogue.balance` 按秒统计对白比音乐、音效和二者混合分别高多少 dB。仅比较对白 RMS 至少 −50 dBFS 的完整 100 ms 窗口，每段至少两个。speech_band_margin_db 是 300 至 3400 Hz 内的对白与混合背景能量差，负数标记 masking_candidate。分轨串音会影响读数，不能直接换算为语音可懂度。
+- 同时启用 `--events --action --audio-model` 时，动作时刻的 audio_impact_match 仅在视觉撞击候选附近出现起音，且二者同处一个无需复核的 impact 声音窗口时给出。返回起音和声音标签的来源及时间差，正值表示声音较晚。最近起音必须在同一镜头内，且中间没有音频空档。时间一致不能证明声源归属。
 - `--audio-model` 使用本机 [CLAP](https://huggingface.co/laion/clap-htsat-unfused) 目录，按最长 3 秒窗口比较文本候选与音频的余弦相似度。主类别决定是否展开声音事件、乐器、曲风、音乐感知或说话表达。前两项分差低于 0.03 时标记 review，主类存疑时停止向下推断。该阈值为复核提示，分数未经概率校准。单一主类可能遗漏混音中的弱声源。
 - `--speaker-model` 需要转录及 `speakers` 依赖，支持 [Sherpa 说话人嵌入](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)。从转录分段和词间停顿提取发言，以余弦相似度聚类。短于 0.8 秒的发言保留空编号。多人重叠、跨句切换和跨文件身份不作保证。
 - 分轨二选一。音乐用 [HTDemucs](https://huggingface.co/adefossez/HTDemucs) 四轨 safetensors，影视用 [TIGER DnR](https://huggingface.co/audiojs/tiger-dnr) 三轨 ONNX，后者需要 `onnx` 依赖且输出单声道。输入支持单或双声道。默认输出 44.1 kHz 分轨能量、峰值与活跃占比。指定全新目录时按解码块写 16 位 WAV，文件名含流编号、源起点微秒和轨名。块间独立推理，注意边界、串音及超过满幅的样本。音轨可作为独立输入继续分析。

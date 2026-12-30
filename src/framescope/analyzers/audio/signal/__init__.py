@@ -18,6 +18,8 @@ class Frame:
     centroid: float
     bands: np.ndarray
     samples: int
+    flatness: float = 0.0
+    tone_hz: float | None = None
 
 
 def features(b: Block) -> Iterator[Frame]:
@@ -34,12 +36,24 @@ def features(b: Block) -> Iterator[Frame]:
         total = float(spec.sum())
         if total:
             spec /= total
+        flatness = 0.0
+        tone = None
+        if total and size == n:
+            ac = spec[1:]
+            mean = float(ac.mean())
+            if mean > 0:
+                flatness = float(np.exp(np.log(np.maximum(ac, 1e-30)).mean()) / mean)
+            peak = int(spec.argmax())
+            if power >= 1e-6 and hz[peak] >= 4000 and spec[peak - 1 : peak + 2].sum() >= 0.65:
+                tone = round(float(hz[peak]), 1)
         yield Frame(
             TimeSpan(start_us=b.time(i), end_us=b.time(i + size)),
             power,
             float(spec @ hz),
             np.bincount(bins, weights=spec, minlength=3),
             size,
+            flatness,
+            tone,
         )
 
 
