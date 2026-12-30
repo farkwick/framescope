@@ -262,6 +262,19 @@ SDK 使用 `Objects(detector, cinematography=True, pose_session=pose_model)`。�
 - 纯滚转的 mode 从 `other` 改为 `roll`。复合运动可同时读取 direction、scale_candidate 和 roll_candidate。背景顺时针旋转时 rotation_deg_s 为正，相机的 roll_candidate 为 counterclockwise。尺度变化不能区分光学变焦、后期缩放和摄影机前后移动。inlier_fraction 表示参与最终拟合的特征点中有多少符合该变换，不能当作运镜分类的正确概率。
 - `video.camera_motion.segment` 汇总连续且主类型、方向、尺度与滚转候选均相同的帧对。按源时间加权报告平均速度和平均内点比例。帧对起点范围为 [frame, end_frame)，不跨越切镜、时间断点或拟合失败的帧对。单个帧对也可能构成片段。跟随主体的 ID 和快速摇移候选请查对应的 step。
 
+#### 跟拍、相对缩放与稳定性
+
+`--cinematography` 同时输出以下两类区间。每个区间累计到约 600 毫秒时结束，切镜、时间断点和拟合失败会提前结束。少于 5 个帧对或短于 160 毫秒的区间不输出。主体分析还要求主轨迹连续一致，稳定性分析可跨主体切换。两者都可跨越短时运镜模式变化。
+
+| 报告 | 如何解读 |
+| --- | --- |
+| video.camera_motion.subject | relation 区分稳定跟拍 follow_candidate、部分跟随 partial_follow_candidate、构图锁定 screen_locked、独立运动候选 independent_candidate 和混合情况 mixed。跟拍要求背景持续移动，主体的屏幕偏移相对补偿后位移较小。screen_locked 布尔值表示主体中心相对起点的最大偏移不超过 0.03。 |
+| video.camera_motion.stability | stability 分为 smooth、variable 和 shake_candidate。velocity_residual_rms_s 反映扣除局部线性速度趋势后，平移、旋转及缩放速度的综合波动。high_residual_pairs 统计高残差帧对。该指标不能确定设备类型或摄影意图。 |
+
+主体区间的 screen_excursion、background_displacement 和 compensated_drift 分别表示最大屏幕偏移、主体所在位置的背景净位移和扣除背景后的主体净位移。横纵轴分别按画宽、画高归一化。跟拍判断使用整个区间，可能与单个 step 的短时判断不同。
+
+subject_log_scale 和 background_log_scale 比较区间首尾两组样本的对数线性尺度中位数。主体取掩码面积平方根，背景取逐帧拟合的累积尺度。scale_relation 的 shared_scale 表示同步缩放，differential_scale 表示两者存在明显差异。主体触边、类别变化、背景缩放过小或差异不明确时返回 null。遮挡、姿态和分割误差也会改变面积，单凭这些值无法辨认光学变焦、数字缩放或真实推进。
+
 景别是相对于当前主体的估计。单目画面不能可靠区分物理推进、光学变焦和后期缩放，快速主体运动也可能影响背景估计。
 
 ## 本地视觉语义

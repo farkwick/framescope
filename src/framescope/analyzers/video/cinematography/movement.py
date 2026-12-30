@@ -9,9 +9,8 @@ from statistics import median
 from framescope.analyzers.video.subject_motion import SubjectMotion
 from framescope.core import Finding, TimeSpan
 
+from .evidence import Rates, evidence
 from .scale import Frame
-
-Rates = tuple[float, float, float, float]
 
 
 def classify(rates: Rates) -> tuple[str, str | None, bool]:
@@ -169,3 +168,4 @@ def movements(frames: list[Frame], motion: SubjectMotion) -> Iterator[Finding]:
         )
     if segment is not None:
         yield segment.report(frames[-1])
+    yield from evidence(frames, rates, motion)
