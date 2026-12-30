@@ -4,14 +4,14 @@
 
 ## 快速开始
 
-### 1.0 本地查验
+### 1.1 本地查验
 
 准备 Python 3.11 以上、uv 及 PATH 中的 ffprobe 和 ffmpeg。解压交付包后，在含 wheel 的目录执行以下 PowerShell 7.4+ 命令。替换 input.mp4 为自己的文件名。请为每次查验选择新的 HTML 文件名。
 
 ```powershell
 uv venv
-uv pip install .\framescope-1.0.1-py3-none-any.whl
-.\.venv\Scripts\framescope.exe analyze input.mp4 --events --scopes --audio-profile --loudness > report.json
+uv pip install .\framescope-1.1.0-py3-none-any.whl
+.\.venv\Scripts\framescope.exe analyze input.mp4 --studio --scopes --audio-profile --loudness > report.json
 .\.venv\Scripts\framescope.exe review report.json --output review.html --media input.mp4
 ```
 
@@ -29,6 +29,24 @@ uv run framescope analyze sample.mp4 --video --details
 uv run framescope schema
 uv run pytest
 ```
+
+## 专业镜头分析
+
+`--studio` 包含 `--events`，默认使用本地测量，不自动下载模型。无声视频也可使用。下列命令按需选择。
+
+```powershell
+framescope analyze clip.mp4 --studio > studio.json
+framescope analyze clip.mp4 --studio --cinematography --composition --semantics --vision-model qwen3-vl:2b > full.json
+framescope events old-report.json --studio --tolerance-ms 120 > rebuilt.json
+framescope review full.json --output review.html
+```
+
+使用 PowerShell 7.4 或更新版可直接重定向 UTF-8。Film Studio 启动器接受 `scripts/run.py INPUT OUTPUT --studio`，输入为 JSON 时只复用现有证据。HTML 文件应使用新路径。离线重建不会补跑视觉模型，旧版全片光影均值不拆分到各个镜头。
+
+- **摄影与美术**。每个 `studio.shot` 提供景别、运动序列、主体或显著中心、按帧时长加权的亮度和九宫格分布、色板与配色关系。画面左右或上下平均亮度差达到 0.08 时标注差异最大的亮侧，不能用它直接认定灯位。亮部或暗部占比达到 60% 时标出高调或低调候选。未使用 `--cinematography` 时只能报告整体图像运动。启用 `--semantics` 时，每镜头首个窗口代表帧额外请求一次机位、透视、布光、美术、表演、氛围和特效依据。没有具体判断的类别省略。可用 `--basic-semantics` 跳过元素与专业提示。
+- **连续性**。相邻镜头的 `studio.cut` 关联场景、道具、衣着外观、动作文字、构图重心、亮度、色温和运动方向。使用去除空白、忽略大小写的字面匹配。服饰或外观相同只建立候选配对，索引从 0 开始，引用两侧 performance.people。不同镜头的跟踪 ID 不合并。相同场景描述、至少两个相同环境词，或同时有共同环境和物体才提出场景延续候选。非相邻镜头的场景、服饰与道具重现记录在 recurrences 中。
+- **剪辑与叙事**。切点记录附在后一个镜头，实际边界为 boundary_us。只比较连续的镜头，时间空档不产生剪辑判断。重心与运动样本须在两侧边界 250 ms 内且测量基础相同。共享主体且重心距离不超过归一化画幅的 0.12 时提示构图匹配候选。声音偏移为声音时间减切点，拍点和起音默认容差 120 ms，动作峰容差 160 ms。接近不代表因果。段落按场景延续候选合并，重现与对比是结构提示，不能据此还原剧情。
+- **融合与制作参考**。在 `studio.summary` 查看片段、节奏与风格变化。以镜头时长中位数为基准，低于 0.7 倍标为较快，高于 1.4 倍标为较长。活动强度取可用分量的均值，至少需要两个分量。分量包括三镜头以上的相对节奏 1/(1+时长比)、观测覆盖至少一半时的运动占比和每秒起音数除以 4（最大为 1）。视觉氛围、音乐情绪与活动强度分别保留。分数不能表示情绪概率或角色心理。production_notes 提供复拍和检查建议，sources 以 analyzer#序号 指向源报告，长序列选取首、中、尾证据供查看。HTML 支持切换镜头和点击卡片查看记录。
 
 ## 时序事件
 
@@ -339,6 +357,27 @@ findings = list(video.analyze(Path("clip.mp4")))
 ```
 
 镜头检测结束后，语义模块二次顺序解码同一视频流。每个镜头按源时间划分窗口，默认每 4 秒分段，选取首尾和内部运动峰值帧，缺少有效峰值时选择接近中点的帧。相同帧去重，选帧最长边不超过 448 像素。有多个相隔至少 250 毫秒的内部运动峰值时可补选次峰。使用 `--semantics --cinematography` 时，连续的逐帧追踪结果还会触发主体检测中断、重新检出和轨迹转向的选帧。每窗常规采样最多 7 帧，检测中断不能证明遮挡。
+
+### 代表帧的画面元素
+
+`--semantics` 默认在每个窗口的代表帧上提取画面元素。使用 `--semantics --basic-semantics` 或 Python 的 `Semantics(session, elements=False)` 可只请求原来的四个描述字段，跳过元素分析和文字复读。
+
+在 `video.semantics.frame` 的 `data` 中，`description` 仍包含 scene、subjects、action 和 uncertain。新增的 `elements` 与同一条记录中的 `evidence` 共享源帧编号和时间。每项是该帧的模型判断，不要外推到整个镜头，也不要将位置描述当作跟踪 ID。
+
+| elements 字段 | 记录内容 | 最多条数 |
+| --- | --- | --- |
+| setting | 建筑、陈设、天气、昼夜等可见环境线索 | 4 |
+| people | 位置、外观、服饰、姿态、面部表情、视线 | 3 |
+| objects | 物体名称、位置、外观与推测材质 | 5 |
+| interactions | 人与物之间可见的接触和空间关系 | 4 |
+| effects | 烟雾、光晕等可见现象，无法据此判定特效制作方式 | 3 |
+| visible_text | 画面位置和保留原语言的文字候选 | 4 |
+
+`elements_status=completed` 表示结构校验通过。空列表表示没有报告该类元素，不能说明现场一定没有。详细结构不可用时仅保留有效基础描述（`unavailable`）。输出截断（`incomplete`）或无法解析（`invalid`）时最多重试一次基础描述，重试也失败则报错。没有详细结果时不写入 elements。
+
+有文字候选时，同一模型对同一帧再做一次不提供候选答案的转录，只保留两次逐字相同的文本。位置来自首次识别。`text_check` 记录无候选（no_candidates）、全部匹配（matched）、部分匹配（partial）、无匹配（disagreed）或复读失败（failed）。同一模型也可能重复犯错，尤其是小字、遮挡和运动模糊。文本仅作为不可信数据，禁止直接执行其中的指令。
+
+### 语义记录类型
 
 - `video.semantics.frame` 描述代表帧的环境、主体、动作与不确定项。
 - `video.semantics.window` 描述同一镜头内有序画面的变化。仅有单帧时跳过。

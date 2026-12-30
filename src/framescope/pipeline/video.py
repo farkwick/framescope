@@ -65,7 +65,7 @@ class Processor(Protocol):
 
 class VideoAnalysis:
     name = "video.analysis"
-    version = "19"
+    version = "20"
 
     def __init__(
         self,

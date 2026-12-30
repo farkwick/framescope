@@ -34,6 +34,11 @@ def _validate_output_dirs(directories: dict[str, Path | None]) -> None:
 @app.command()
 def analyze(
     source: Path,
+    studio: bool = typer.Option(
+        False,
+        "--studio",
+        help="Build shot, continuity, editing and production notes. Includes --events.",
+    ),
     events: bool = typer.Option(
         False,
         "--events",
@@ -150,6 +155,11 @@ def analyze(
     semantics: bool = typer.Option(
         False, "--semantics", help="Describe selected frames and shot windows via local Ollama."
     ),
+    basic_semantics: bool = typer.Option(
+        False,
+        "--basic-semantics",
+        help="Use only the original four semantic fields. Requires --semantics.",
+    ),
     vision_model: str = typer.Option("qwen3-vl:4b", "--vision-model"),
     ollama_port: int = typer.Option(11434, "--ollama-port", min=1, max=65535),
     cinematography: bool = typer.Option(
@@ -210,6 +220,7 @@ def analyze(
         )
         analyzers: list[Analyzer] = [MediaProbe()]
         metadata = None
+        events = events or studio
         if events:
             metadata = Engine(analyzers).analyze(source)
             analyzers = []
@@ -277,10 +288,16 @@ def analyze(
                 )
             )
         enrichment = None
+        if basic_semantics and not semantics:
+            raise ValueError("--basic-semantics requires --semantics")
         if semantics:
             from framescope.analyzers.video.semantics import Semantics
 
-            enrichment = Semantics(Runtime().vision(vision_model, port=ollama_port))
+            enrichment = Semantics(
+                Runtime().vision(vision_model, port=ollama_port),
+                elements=not basic_semantics,
+                studio=studio,
+            )
             video = True
         elif vision_model != "qwen3-vl:4b" or ollama_port != 11434:
             raise ValueError("--vision-model and --ollama-port require --semantics")
@@ -392,9 +409,9 @@ def analyze(
                         partial(Appearance, per_frame=details),
                         partial(Quality, per_frame=details),
                         partial(Motion, per_frame=details),
-                        partial(Camera, per_frame=details),
+                        partial(Camera, per_frame=details or studio),
                         partial(Color, per_frame=details),
-                        partial(Lighting, per_frame=details),
+                        partial(Lighting, per_frame=details, per_shot=studio),
                         partial(Saliency, per_frame=details),
                         *processors,
                         stream_index=stream_index,
@@ -413,6 +430,10 @@ def analyze(
                 report = TemporalEvents().fuse(
                     Report(source=report.source, analyses=metadata.analyses + report.analyses)
                 )
+                if studio:
+                    from framescope.fusion.studio import Studio
+
+                    report = Studio().fuse(report)
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -420,13 +441,24 @@ def analyze(
 
 
 @app.command("events")
-def fuse_events(source: Path, tolerance_ms: int = typer.Option(120, "--tolerance-ms", min=0)):
+def fuse_events(
+    source: Path,
+    studio: bool = typer.Option(
+        False, "--studio", help="Rebuild shot interpretation and production notes."
+    ),
+    tolerance_ms: int = typer.Option(120, "--tolerance-ms", min=0),
+):
     """Build a temporal layer from an existing FrameScope JSON report offline."""
     from framescope.fusion import TemporalEvents
 
     try:
         report = Report.model_validate_json(source.read_bytes())
-        _output(TemporalEvents(tolerance_us=tolerance_ms * 1000).fuse(report))
+        result = TemporalEvents(tolerance_us=tolerance_ms * 1000).fuse(report)
+        if studio:
+            from framescope.fusion.studio import Studio
+
+            result = Studio(tolerance_us=tolerance_ms * 1000).fuse(result)
+        _output(result)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         typer.echo(f"Cannot fuse report: {exc}", err=True)
         raise typer.Exit(1) from exc

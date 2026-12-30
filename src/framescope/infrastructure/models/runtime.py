@@ -23,6 +23,10 @@ class Session(Protocol):
     def close(self) -> None: ...
 
 
+class IncompleteVisionOutput(ModelUnavailable):
+    """Generation ended before a complete structured answer was available."""
+
+
 class VisionSession(Protocol):
     @property
     def model(self) -> str: ...

@@ -9,7 +9,8 @@ from framescope.core import Finding, TimeSpan
 from framescope.infrastructure.models.runtime import VisionSession
 from framescope.media import VideoReader
 
-from .description import describe
+from .cues import read_cues
+from .description import Description, FrameDescription, check_text, describe, describe_frame
 from .events import Observation, observation, plan
 from .review import conflict
 from .sampling import Sample, windows
@@ -43,7 +44,14 @@ def batches(
 
 
 class Semantics:
-    def __init__(self, session: VisionSession, *, window_us: int = 4_000_000):
+    def __init__(
+        self,
+        session: VisionSession,
+        *,
+        window_us: int = 4_000_000,
+        elements: bool = True,
+        studio: bool = False,
+    ):
         if window_us <= 0:
             raise ValueError("Expected positive semantic window")
         self.max_images = int(getattr(session, "max_images", 3))
@@ -51,6 +59,8 @@ class Semantics:
             raise ValueError("Temporal semantics requires at least two images per request")
         self.session = session
         self.window_us = window_us
+        self.elements = elements
+        self.studio = studio
 
     def __call__(self, reader: VideoReader, findings: Iterable[Finding]) -> Iterator[Finding]:
         shots: list[TimeSpan] = []
@@ -134,12 +144,28 @@ class Semantics:
             and all(a.span.end_us == b.span.start_us for a, b in pairwise(frames))
         )
         targets = plan(frames, shots, self.window_us) if dense else {}
+        last_reading = None
         for shot, pool in windows(reader, shots, peaks, self.window_us, targets):
             samples = [x for x in pool if x.reason != "reserve"]
             anchor = next(x for x in samples if x.reason in ("middle", "motion_peak"))
             groups = batches(samples, anchor, self.max_images)
             for topic, group in groups:
-                result = describe(self.session, [x.jpeg for x in group])
+                details: dict[str, JsonValue] = {}
+                if self.elements and topic == "video.semantics.frame":
+                    result, status = describe_frame(self.session, group[0].jpeg)
+                    if self.studio and last_reading != shot:
+                        last_reading = shot
+                        state, cues = read_cues(self.session, group[0].jpeg)
+                        details["cues_status"] = state
+                        details["cues"] = [c.model_dump(mode="json") for c in cues]
+                    details["elements_status"] = status
+                    if isinstance(result, FrameDescription):
+                        details["text_check"] = check_text(self.session, group[0].jpeg, result)
+                        details["elements"] = result.model_dump(
+                            mode="json", exclude=set(Description.model_fields)
+                        )
+                else:
+                    result = describe(self.session, [x.jpeg for x in group])
                 span = TimeSpan(start_us=group[0].span.start_us, end_us=group[-1].span.end_us)
                 yield Finding(
                     topic=topic,
@@ -148,7 +174,10 @@ class Semantics:
                     data={
                         "model": self.session.model,
                         "shot": shot,
-                        "description": result.model_dump(mode="json"),
+                        "description": result.model_dump(
+                            mode="json", include=set(Description.model_fields)
+                        ),
+                        **details,
                         "evidence": [reference(x) for x in group],
                     },
                 )

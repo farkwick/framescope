@@ -15,12 +15,22 @@ h2{margin:0;font-size:17px}#palette{height:17px;display:flex;overflow:hidden;bor
 time{font:13px monospace;color:#82ddcd}#list small{margin-left:auto}#scopes{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:14px;margin:16px 0}canvas{display:block;width:100%;height:180px;margin-top:12px;background:#0e1319}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bfced9;max-height:260px;overflow:auto}#note{padding-top:8px;color:#a5b6c6}
 @media(max-width:820px){.grid,#scopes{grid-template-columns:1fr}header{flex-wrap:wrap}#list{height:260px}#name{max-width:95%;overflow-wrap:anywhere}}
+#studio{margin-top:16px}#studio[hidden]{display:none}
+#curve{display:flex;align-items:end;gap:4px;height:78px;overflow:auto;margin:12px 0}
+#curve button{flex:1;min-width:32px;border:0;border-radius:4px 4px 0 0;padding:0;background:#38505f}
+#curve .active{background:#77e2c5;color:#112b33}
+#notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;margin-top:12px}
+#notes button{text-align:left;background:#131a21;overflow-wrap:anywhere;white-space:pre-line;padding:12px}
+#notes b{display:block;margin-bottom:5px}#notes small{display:block;margin-top:8px}
 </style>
 <main>
 <header><strong><b>◫</b> FrameScope　镜头查验</strong><span id="name"></span><label>选择本地视频<input id="file" type="file" accept="video/*" hidden></label></header>
 <div id="stats"></div>
 <div class="grid"><article><video controls playsinline preload="auto" id="player"></video><div class="tabs" id="tabs"></div><div id="note"></div></article>
 <article><div class="line"><h2 id="shot"></h2><small id="duration"></small></div><div id="palette"></div><div id="list"></div></article></div>
+<article id="studio" hidden><div class="line"><h2>镜头解读与制作参考</h2><small id="tempo"></small></div>
+<div id="curve"></div><small>柱高表示相对活动强度，缺少证据时标记为 —。点击柱子切换镜头，点击卡片在下方查看依据。模型候选需人工复核。</small>
+<div id="notes"></div></article>
 <div id="scopes"><article>亮度波形 <small>　Y′</small><canvas id="wave"></canvas></article><article>RGB 分量 <small>　R　G　B</small><canvas id="rgb"></canvas></article><article>矢量示波 <small>　Cb / Cr</small><canvas id="vec"></canvas></article></div>
 <article><h2>测量证据</h2><small>选择右侧记录可定位画面。示波图汇总全片采样，采用解码后 RGB8 和 BT.709 系数。风险项需人工复核。</small><pre id="detail"></pre></article>
 </main>
@@ -35,6 +45,42 @@ $('name').textContent=data.file
 for(const [k,v] of [['时长',sec(clock.end_us-offset)],['帧数',get('video.timeline').frames],['镜头',shots.length],['轨迹',get('video.tracking').tracks],['综合响度 / LUFS',loud.integrated_lufs],['真峰值 / dBTP',loud.true_peak_dbtp]])add(add($('stats'),'div',k),'span',v??'—')
 let current=-1
 function seek(t){if(player.getAttribute('src'))player.currentTime=Math.max(0,(t-offset)/1e6)}
+const summary=get('studio.summary')
+const terms={angle:'机位',perspective:'透视与景深',light:'布光',design:'美术',performance:'表演',mood:'情绪',effects:'特效',
+ opening:'开场',continuation:'场景延续候选',return_candidate:'元素重现',contrast_candidate:'对比候选',undetermined:'关系待核实',gap:'时间缺口',
+ near_beat:'邻近拍点',near_action:'邻近动作峰',direction_match:'同向运动',graphic_match_candidate:'构图匹配候选',
+ action_match_candidate:'动作匹配候选',tonal_shift:'色调变化',fast:'较快',held:'较长',typical:'常规',
+ hard_cut:'硬切',warm:'偏暖',cool:'偏冷',neutral:'中性',analogous:'邻近色',complementary:'互补色'}
+const word=k=>terms[k]||k||'—'
+if(summary.shots){
+ $('tempo').textContent='镜头中位时长 '+sec(summary.median_shot_us)+' · '+summary.near_beat_cuts+' 个切点邻近拍点'
+ shots.forEach((s,i)=>{
+ const v=s.studio?.energy, b=add($('curve'),'button',v==null?'—':String(i+1))
+ b.style.height=(v==null?20:20+v*50)+'px'
+ b.title='镜头 '+(i+1)+' · '+(v??'证据不足')
+ b.onclick=()=>{show(i);seek(s.start_us)}
+ })
+}
+function explain(s,i,entries,detail){
+ const p=s.studio,cut=s.cut, box=$('notes')
+ $('studio').hidden=!p
+ if(!p)return
+ box.replaceChildren()
+ for(const [n,b] of Array.from($('curve').children).entries())b.classList.toggle('active',n===i)
+ function card(title,lines,record,refs=[]){
+ const btn=add(box,'button','')
+ add(btn,'b',title);add(btn,'span',lines.filter(Boolean).join('\n'))
+ add(btn,'small',refs.length?'查阅依据 · '+refs.length:'查看详细记录')
+ btn.onclick=()=>{const sample=entries.filter(e=>refs.includes(e.source));detail({record,sample})
+ if(sample.length)seek(sample[0].start_us)}
+ }
+ card('节奏与结构',[word(p.role)+' · '+word(p.pace),...p.art.scenes.slice(0,2),...p.performance.actions.slice(0,2)],p,[...(p.sources.visual||[]),...(p.sources.action||[])])
+ card('色彩与光影',[word(p.color.temperature)+' · '+word(p.color.relationship),p.lighting.luma==null?'无逐镜头亮度':'平均亮度 '+p.lighting.luma.toFixed(2)],{lighting:p.lighting,color:p.color},[...(p.sources.color||[]),...(p.sources.lighting||[])])
+ if(cut)card('与上一镜头的衔接',[word(cut.transition),cut.editing_candidates.map(word).join(' · '),cut.continuity.shared_objects.join('、'),cut.continuity.scene_candidate?'场景延续候选 · '+(cut.continuity.scene_support==='multiple'?'多项相似':'单类线索'):'',cut.beat?'拍点偏差 '+(cut.beat.offset_us/1000).toFixed(1)+' ms':''],cut)
+ if(p.performance.people.length||p.performance.interactions.length)card('表演与互动',[...p.performance.interactions.slice(0,3),...p.performance.people.slice(0,2).map(x=>[x.pose,x.expression,x.gaze].join(' · '))],p.performance,p.sources.visual)
+ for(const c of p.candidates)card(word(c.aspect)+'候选',[c.candidate,c.evidence,c.brightness_check==='review'?'与画面较亮区域方向不同，需复核光源和反射。':''],c,[c.source,...(c.brightness_check?p.sources.lighting||[]:[])])
+ for(const n of p.production_notes)card(n.area+'参考',[n.text],n,n.sources)
+}
 function show(i){
  if(current===i)return
  current=i
@@ -50,7 +96,7 @@ function show(i){
  const d=e.data,k=d.type||d.mode||d.stability||d.relation||'', btn=add($('list'),'button','')
  add(btn,'time',sec(e.start_us));add(btn,'span',topics[e.topic]||e.topic);add(btn,'small',label[k]||k)
  btn.onclick=()=>{seek(e.start_us);detail(e)}}
- $('list').scrollTop=0;detail(entries[0]||s)
+ $('list').scrollTop=0;detail(entries[0]||s);explain(s,i,entries,detail)
  const f=entries.find(e=>e.topic==='video.signal.sample')?.data
  $('note').textContent=f?[f.pixel_format,f.bit_depth+' bit',f.range||'范围未知',f.transfer||'传递函数未知',f.matrix||'矩阵未知'].join('   ·   '):'此镜头没有信号采样'
 }

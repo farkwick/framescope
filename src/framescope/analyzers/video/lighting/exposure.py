@@ -90,13 +90,19 @@ class Flicker:
 
 
 class Lighting:
-    def __init__(self, *, per_frame: bool = False):
+    def __init__(self, *, per_frame: bool = False, per_shot: bool = False):
+        self.per_shot = per_shot
+        self.shots: list[TimeSpan] = []
+        self.samples: list[tuple[TimeSpan, np.ndarray]] = []
         self.per_frame = per_frame
         self.events: list[Finding] = []
         self.start = self.end = 0
         self.flicker = Flicker()
         self.previous_seen = False
         self.sums = np.zeros(16)
+
+    def bind_shots(self, shots: list[TimeSpan]) -> None:
+        self.shots = shots
 
     def push(self, image: Image) -> None:
         if not self.previous_seen:
@@ -106,6 +112,8 @@ class Lighting:
         self.flicker.push(image)
         values = measure(image.gray)
         self.sums += values * (image.span.end_us - image.span.start_us)
+        if self.per_shot:
+            self.samples.append((image.span, values))
         if self.per_frame:
             self.events.append(
                 Finding(
@@ -126,3 +134,23 @@ class Lighting:
             topic="video.lighting.key", kind="inference", span=span, data={"candidate": key}
         )
         yield from self.events
+
+        if self.per_shot:
+            i = 0
+            for shot in self.shots:
+                total = np.zeros(16)
+                duration = 0
+                while i < len(self.samples) and self.samples[i][0].start_us < shot.end_us:
+                    frame, values = self.samples[i]
+                    i += 1
+                    if frame.start_us >= shot.start_us and frame.end_us <= shot.end_us:
+                        dt = frame.end_us - frame.start_us
+                        total += values * dt
+                        duration += dt
+                if duration:
+                    yield Finding(
+                        topic="video.lighting.shot",
+                        kind="observation",
+                        span=shot,
+                        data=describe(total / duration),
+                    )

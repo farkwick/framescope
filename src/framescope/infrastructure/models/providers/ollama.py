@@ -6,6 +6,7 @@ from http.client import HTTPConnection, HTTPException
 from typing import Any
 
 from ..registry import ModelUnavailable
+from ..runtime import IncompleteVisionOutput
 
 
 class OllamaVision:
@@ -91,5 +92,5 @@ class OllamaVision:
             or data.get("done_reason") == "length"
             or not isinstance(text, str)
         ):
-            raise ModelUnavailable("Incomplete Ollama vision output")
+            raise IncompleteVisionOutput("Incomplete Ollama vision output")
         return text
