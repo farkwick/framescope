@@ -22,7 +22,7 @@ from .speech import transcribe
 
 class AudioAnalysis:
     name = "audio.analysis"
-    version = "2"
+    version = "3"
 
     def __init__(
         self,

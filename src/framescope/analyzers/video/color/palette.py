@@ -1,18 +1,31 @@
 from collections.abc import Iterator
+from functools import lru_cache
 from math import log2
 
 import cv2
 import numpy as np
 from pydantic import JsonValue
 
-from framescope.analyzers.video.shots import Shots
+from framescope.analyzers.video.shots.detector import ShotSpans
 from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
 
+@lru_cache(maxsize=8)
+def _sample_grid(height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+    """A stable, jittered sample in each cell avoids averaging opposite hues."""
+    cols, rows = (128, 96) if width >= height else (96, 128)
+    cols, rows = min(cols, width), min(rows, height)
+    rng = np.random.default_rng(2026)
+    y = (np.arange(rows)[:, None] + rng.random((rows, cols))) * (height / rows)
+    x = (np.arange(cols)[None, :] + rng.random((rows, cols))) * (width / cols)
+    return y.astype(np.intp), x.astype(np.intp)
+
+
 def distribution(rgb: np.ndarray) -> np.ndarray:
     # Twelve hue sectors centered on red, orange, yellow, ... plus three neutrals.
-    small = cv2.resize(rgb, (64, 36), interpolation=cv2.INTER_AREA)
+    h, w = rgb.shape[:2]
+    small = rgb if h * w <= 16384 else rgb[_sample_grid(h, w)]
     hue, sat, val = cv2.split(cv2.cvtColor(small, cv2.COLOR_RGB2HSV))
     labels = (hue + 7) // 15 % 12
     labels[sat < 32] = 13
@@ -47,6 +60,8 @@ def describe(values: np.ndarray, change: float | None) -> dict[str, JsonValue]:
     spread = np.sqrt(active @ ((colors - active @ colors) ** 2).mean(axis=1))
     return {
         "rgb_contrast": float(spread),
+        "chromatic_fraction": float(np.clip(weights[:12].sum(), 0, 1)),
+        "neutral_fraction": float(np.clip(weights[12:].sum(), 0, 1)),
         "palette": palette,
         "diversity": float(-np.sum(active * np.log2(active)) / log2(15)),
         "warm_balance": float(weights[:12] @ np.cos(np.deg2rad(np.arange(12) * 30 - 30))),
@@ -57,20 +72,21 @@ def describe(values: np.ndarray, change: float | None) -> dict[str, JsonValue]:
 
 class Color:
     def __init__(self, *, per_frame: bool = False):
-        self.shots = Shots()
+        self.shots = ShotSpans()
         self.frames: list[tuple[TimeSpan, np.ndarray]] = []
         self.per_frame = per_frame
 
+    def bind_shots(self, spans: list[TimeSpan]) -> None:
+        self.shots.bind_shots(spans)
+
     def push(self, image: Image) -> None:
         self.shots.push(image)
-        self.frames.append((image.span, distribution(image.rgb).astype(np.float32)))
+        rgb = image.native_rgb if image.native_rgb is not None else image.rgb
+        self.frames.append((image.span, distribution(rgb).astype(np.float32)))
 
     def finish(self) -> Iterator[Finding]:
         cursor = 0
-        for shot in self.shots.finish():
-            span = shot.span
-            if shot.topic != "video.shot" or not span:
-                continue
+        for span in self.shots.finish():
             total = np.zeros((15, 4))
             previous = None
             count = 0

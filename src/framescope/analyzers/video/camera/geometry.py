@@ -1,11 +1,11 @@
 from collections.abc import Iterator
-from math import atan2, degrees, hypot
+from math import atan2, degrees, hypot, log
 from typing import cast
 
 import cv2
 import numpy as np
 
-from framescope.core import Finding
+from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
 
@@ -61,6 +61,11 @@ class Camera:
         self.modes: dict[str, int] = {}
         self.jitter = 0.0
         self.samples = 0
+        self.shots: list[TimeSpan] | None = None
+        self.pending: list[tuple[TimeSpan, bool, Transform | None]] = []
+
+    def bind_shots(self, spans: list[TimeSpan]) -> None:
+        self.shots = spans
 
     def push(self, image: Image) -> None:
         prev, self.previous = self.previous, image
@@ -68,7 +73,14 @@ class Camera:
             return
         cut = image.discontinuous_from(prev)
         fit = None if cut else shared_estimate(prev, image)
-        dt = (prev.span.end_us - prev.span.start_us) / 1e6
+        if self.shots is None:
+            self._record(prev.span, cut, fit)
+        else:
+            # Keep measurements only. Offline shot boundaries arrive at finish.
+            self.pending.append((prev.span, cut, fit))
+
+    def _record(self, span: TimeSpan, cut: bool, fit: Transform | None) -> None:
+        dt = (span.end_us - span.start_us) / 1e6
         if fit is None:
             self.velocity = None
             mode = "discontinuity" if cut else "unknown"
@@ -79,11 +91,11 @@ class Camera:
                 self.jitter += hypot(vx - self.velocity[0], vy - self.velocity[1])
                 self.samples += 1
             self.velocity = vx, vy
-            if abs(scale - 1) > 0.008:
+            if abs(log(scale) / dt) > 0.20:
                 mode = "expand" if scale > 1 else "contract"
-            elif abs(angle) > 0.35:
+            elif abs(angle / dt) > 8.75:
                 mode = "clockwise" if angle > 0 else "counterclockwise"
-            elif hypot(dx, dy) < 0.35:
+            elif hypot(vx, vy) < 8.75:
                 mode = "stable"
             elif abs(dx) >= abs(dy):
                 mode = "right" if dx > 0 else "left"
@@ -94,12 +106,16 @@ class Camera:
                     Finding(
                         topic="video.camera.transform",
                         kind="observation",
-                        span=prev.span,
+                        span=span,
                         data={
                             "dx_px": dx,
                             "dy_px": dy,
                             "rotation_deg": angle,
                             "scale": scale,
+                            "vx_px_s": vx,
+                            "vy_px_s": vy,
+                            "rotation_deg_s": angle / dt,
+                            "log_scale_s": log(scale) / dt,
                             "inlier_fraction": inliers,
                             "compensated_error": residual,
                         },
@@ -111,17 +127,31 @@ class Camera:
                 Finding(
                     topic="video.camera.pattern",
                     kind="inference",
-                    span=prev.span,
+                    span=span,
                     data={"pattern": mode},
                 )
             )
 
     def finish(self) -> Iterator[Finding]:
+        if self.shots is not None:
+            boundaries = {s.start_us for s in self.shots[1:]}
+            for span, cut, fit in self.pending:
+                discontinuity = cut or span.end_us in boundaries
+                self._record(span, discontinuity, None if discontinuity else fit)
+            self.pending.clear()
+        eligible = sum(self.modes.values()) - self.modes.get("discontinuity", 0)
+        measured = eligible - self.modes.get("unknown", 0)
         jitter = self.jitter / self.samples if self.samples else None
         yield Finding(
             topic="video.camera",
             kind="observation",
-            data={"mean_velocity_change_px_s": jitter, "comparisons": self.samples},
+            data={
+                "mean_velocity_change_px_s": jitter,
+                "comparisons": self.samples,
+                "measured_pairs": measured,
+                "eligible_pairs": eligible,
+                "fit_fraction": measured / eligible if eligible else None,
+            },
         )
         yield Finding(
             topic="video.camera.patterns",

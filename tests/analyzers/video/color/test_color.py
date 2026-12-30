@@ -36,3 +36,17 @@ def test_neutral_and_change(make_video):
     assert first.data["warm_balance"] == 0
     assert second.data["mean_adjacent_change"] == pytest.approx(0.25)
     assert summary.data["hue_separation_deg"] is None
+
+
+def test_fine_complementary_stripes_keep_source_hues():
+    from framescope.analyzers.video.color.palette import describe, distribution
+
+    rgb = np.full((720, 1280, 3), (255, 0, 0), np.uint8)
+    rgb[:, 1::2] = (0, 255, 255)
+    bins = distribution(rgb)
+    np.testing.assert_array_equal(bins, distribution(rgb))
+    data = describe(bins, None)
+    assert data["chromatic_fraction"] == 1
+    assert data["hue_separation_deg"] == 180
+    assert bins[0, 0] == pytest.approx(0.5, abs=0.02)
+    assert bins[6, 0] == pytest.approx(0.5, abs=0.02)

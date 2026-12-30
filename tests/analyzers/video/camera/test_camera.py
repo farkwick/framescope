@@ -1,3 +1,4 @@
+import itertools
 from functools import partial
 
 import cv2
@@ -37,3 +38,27 @@ def test_jitter(make_video):
         path = make_video([np.roll(a, x, 1) for x in offsets])
         _, _, summary = VideoAnalysis(Camera).analyze(path)
         assert summary.data["shake_candidate"] is expected
+
+
+def test_rates_follow_elapsed_time_and_skip_selected_cut():
+    from framescope.core import TimeSpan
+    from framescope.pipeline import Image
+
+    camera = Camera(per_frame=True)
+    camera.bind_shots(
+        [TimeSpan(start_us=0, end_us=100000), TimeSpan(start_us=100000, end_us=200000)]
+    )
+    times = [0, 20000, 60000, 100000, 160000, 200000]
+    for i, (a, b) in enumerate(itertools.pairwise(times)):
+        image = Image(i, TimeSpan(start_us=a, end_us=b), np.zeros((24, 32, 3), np.uint8))
+        if i:
+            dt = (a - times[i - 1]) / 1e6
+            image.pair_cache[("camera.similarity", i - 1)] = (10 * dt, 0, 0, 1, 1, 0)
+        camera.push(image)
+    measurement, summary, *rows = camera.finish()
+    assert measurement.data["fit_fraction"] == 1
+    assert measurement.data["comparisons"] == 1
+    assert summary.data["pair_counts"] == {"right": 3, "discontinuity": 1}
+    assert [
+        r.data["vx_px_s"] for r in rows if r.topic == "video.camera.transform"
+    ] == pytest.approx([10] * 3)
