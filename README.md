@@ -4,6 +4,21 @@
 
 ## 快速开始
 
+### 1.0 本地查验
+
+准备 Python 3.11 以上、uv 及 PATH 中的 ffprobe 和 ffmpeg。解压交付包后，在含 wheel 的目录执行以下 PowerShell 7.4+ 命令。替换 input.mp4 为自己的文件名。请为每次查验选择新的 HTML 文件名。
+
+```powershell
+uv venv
+uv pip install .\framescope-1.0.0-py3-none-any.whl
+.\.venv\Scripts\framescope.exe analyze input.mp4 --events --scopes --audio-profile --loudness > report.json
+.\.venv\Scripts\framescope.exe review report.json --output review.html --media input.mp4
+```
+
+以上示例适用于有声音的视频。无声视频去掉 `--audio-profile --loudness`。直接打开 review.html 即可跳转镜头和查看证据。视频须与 HTML 在同一文件夹，浏览器需支持该编码。省略 `--media` 也可稍后在页面中选择本地视频。查验页包含分析结果和文件名，分享前应检查内容。Windows PowerShell 5.1 的重定向可能产生 UTF-16，建议使用 PowerShell 7.4+ 或 cmd 直接重定向 UTF-8 字节。
+
+从源码运行请在仓库目录使用下列命令。已有 ONNX Runtime 和 RF-DETR 权重时可加 `--cinematography --track-support --device cpu`，模型安装见下文。基础模式不需要下载深度学习权重。
+
 使用 Python 3.11+、uv。运行内置分析器需要将 FFmpeg 的 ffprobe 加入 PATH。
 
 ```sh
@@ -16,6 +31,12 @@ uv run pytest
 ```
 
 ## 时序事件
+
+从 1.0 开始，带色彩结果的 `--events` 报告也包含 `event.shot_review`。每个镜头的 evidence 保留原报告引用和裁到镜头内的半开时间区间。原始条目可通过分析器名和从零起算的序号查找。相邻镜头的 previous_shot_palette_distance 表示归一化色彩直方图的总变差距离，第一镜头为空。内容变化也会影响此值。
+
+`--scopes` 每 500 ms 采样。video.signal.sample 记录解码器暴露的矩阵、色域原色、位深、范围与传递函数。PQ 和 HLG 取自标签，未知标签保留编号。对常见平面整数 YUV 直接检查亮度平面码值。有限范围按 8 位 16 至 235 等比移位，未标范围不作越界结论。near_black_fraction、near_white_fraction 和近中性中间调的 neutral_rgb_bias 来自采样 RGB，可用于复核曝光和偏色。中性样本不足时留空。video.scopes 的全片波形、RGB 分量和矢量图为 64×64 采样计数，采用解码后 RGB8 与 BT.709 系数，纵轴从低到高，矢量横轴 Cb、纵轴 Cr。未进行 HDR 亮度还原、绝对白平衡标定或母版合规判定。
+
+长片建议先用基础模式并关闭 `--details`。可加 `--max-width 320` 限制分析宽度，默认 640。原尺寸画质检查和原生信号码值仍读取源画面，运动速度及部分阈值受分析分辨率影响。重定向输出为分批写入的紧凑 JSON，交互终端保留缩进。引擎仍会保留报告、切点及部分逐帧测量，内存会随时长与启用模块增加。
 
 ```sh
 framescope analyze input.mp4 --events

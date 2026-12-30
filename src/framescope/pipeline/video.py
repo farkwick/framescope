@@ -65,7 +65,7 @@ class Processor(Protocol):
 
 class VideoAnalysis:
     name = "video.analysis"
-    version = "18"
+    version = "19"
 
     def __init__(
         self,
@@ -88,6 +88,9 @@ class VideoAnalysis:
 
     def _measure(self, video: VideoReader) -> Iterator[Finding]:
         readers = [factory() for factory in self.factories]
+        source_hooks = [
+            hook for r in readers if callable(hook := getattr(r, "push_source", None))
+        ]
         # Offline detectors can finalize cuts only after the last frame.
         # Preserve output ordering even if a consumer precedes the detector.
         sources = [r for r in readers if getattr(r, "provides_shots", False)]
@@ -102,6 +105,8 @@ class VideoAnalysis:
         low = high = None
         i = -1
         for i, item in enumerate(timeline(video.frames())):
+            for hook in source_hooks:
+                hook(item.frame, item.span)
             rgb = item.frame.to_ndarray(format="rgb24")
             native = rgb
             native.flags.writeable = False

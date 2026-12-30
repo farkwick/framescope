@@ -252,3 +252,22 @@ def test_impact_requires_onset_and_supported_semantics(label, review, gap, expec
     if expected:
         assert match["offset_us"] == 25000
         assert match["semantic_source"] == "fixture#4"
+
+
+def test_shot_review_clips_evidence_and_preserves_original():
+    source = report(
+        row("video.shot", 0, 500),
+        row("video.shot", 500, 1000),
+        row("video.color", 0, 500),
+        row("video.color", 500, 1000),
+        row("audio.dropout", 490, 510),
+        row("video.quality.risk", 500, 700),
+    )
+    first, second = [
+        e["data"]["evidence"] for e in events(source) if e["topic"] == "event.shot_review"
+    ]
+    assert [x["source"] for x in first] == ["fixture#2", "fixture#4"]
+    assert first[-1]["end_us"] == 500
+    assert second[-1]["start_us"] == 500
+    assert second[1]["source"] == "fixture#5"
+    assert TemporalEvents().fuse(TemporalEvents().fuse(source)) == TemporalEvents().fuse(source)

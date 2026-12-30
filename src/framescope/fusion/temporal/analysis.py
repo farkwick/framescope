@@ -7,7 +7,7 @@ from pydantic import JsonValue
 
 from framescope.core import Analysis, Finding, Report, TimeSpan
 
-from .index import Index, Row
+from .index import REVIEW_TOPICS, Index, Row
 from .links import context, impact_audio, nearby, phases, sound_context
 
 
@@ -177,7 +177,7 @@ def timeline_alignment(index: Index) -> dict[str, JsonValue] | None:
 
 class TemporalEvents:
     name = "temporal.events"
-    version = "4"
+    version = "5"
 
     def __init__(self, *, tolerance_us: int = 120000):
         if tolerance_us < 0:
@@ -190,6 +190,27 @@ class TemporalEvents:
         index = Index(report)
         events = [*visual(index, self.tolerance_us), *sound_events(index)]
         for shot in index["video.shot"].rows:
+            if index["video.color"].rows:
+                links: list[JsonValue] = []
+                for topic in REVIEW_TOPICS:
+                    for row in index[topic].overlap(shot.span):
+                        links.append(
+                            {
+                                "source": row.ref,
+                                "topic": topic,
+                                "start_us": max(row.span.start_us, shot.span.start_us),
+                                "end_us": min(row.span.end_us, shot.span.end_us),
+                            }
+                        )
+                events.append(
+                    event(
+                        "shot_review",
+                        shot.span,
+                        shot,
+                        shot=index.shots[shot.ref],
+                        evidence=links,
+                    )
+                )
             evidence = sound_context(index, shot.span)
             if evidence:
                 events.append(

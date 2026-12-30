@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' file: blob:">
+<title>FrameScope · 镜头查验</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101419;color:#e7eef5;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{width:min(1260px,95%);margin:20px auto}header,.line,.tabs{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:14px 0 20px}strong{font-size:21px}b{color:#6de0c1}small,#name{color:#9caebb}
+.grid{display:grid;grid-template-columns:1.65fr 1fr;gap:16px}article{min-width:0;background:#191f26;border:1px solid #303740;border-radius:12px;padding:16px}
+video{display:block;width:100%;aspect-ratio:16/9;background:#080a0e;border-radius:7px}button,label{border:1px solid #39454f;color:inherit;background:#242d38;cursor:pointer;padding:8px 11px;border-radius:6px;font:inherit}button:hover,label:hover,.active{border-color:#6de0c1;color:#6de0c1;background:#193831}
+.tabs{justify-content:flex-start;overflow:auto;padding:12px 0 0}.tabs button{white-space:nowrap}
+#stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}#stats div{flex:auto;border-left:2px solid #507e8d;padding-left:12px}#stats span{display:block;font:21px/1.6 ui-monospace,monospace}
+h2{margin:0;font-size:17px}#palette{height:17px;display:flex;overflow:hidden;border-radius:4px;margin:12px 0}
+#list{height:clamp(290px,28vw,380px);overflow:auto;margin-top:12px}#list button{width:100%;background:transparent;display:flex;align-items:center;text-align:left;border:0;border-bottom:1px solid #303740;border-radius:0;gap:14px}
+time{font:13px monospace;color:#82ddcd}#list small{margin-left:auto}#scopes{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:14px;margin:16px 0}canvas{display:block;width:100%;height:180px;margin-top:12px;background:#0e1319}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bfced9;max-height:260px;overflow:auto}#note{padding-top:8px;color:#a5b6c6}
+@media(max-width:820px){.grid,#scopes{grid-template-columns:1fr}header{flex-wrap:wrap}#list{height:260px}#name{max-width:95%;overflow-wrap:anywhere}}
+</style>
+<main>
+<header><strong><b>◫</b> FrameScope　镜头查验</strong><span id="name"></span><label>选择本地视频<input id="file" type="file" accept="video/*" hidden></label></header>
+<div id="stats"></div>
+<div class="grid"><article><video controls playsinline preload="auto" id="player"></video><div class="tabs" id="tabs"></div><div id="note"></div></article>
+<article><div class="line"><h2 id="shot"></h2><small id="duration"></small></div><div id="palette"></div><div id="list"></div></article></div>
+<div id="scopes"><article>亮度波形 <small>　Y′</small><canvas id="wave"></canvas></article><article>RGB 分量 <small>　R　G　B</small><canvas id="rgb"></canvas></article><article>矢量示波 <small>　Cb / Cr</small><canvas id="vec"></canvas></article></div>
+<article><h2>测量证据</h2><small>选择右侧记录可定位画面。示波图汇总全片采样，采用解码后 RGB8 和 BT.709 系数。风险项需人工复核。</small><pre id="detail"></pre></article>
+</main>
+<script type="application/json" id="report">__REPORT__</script>
+<script>
+const $=id=>document.getElementById(id), data=JSON.parse($('report').textContent), shots=data.shots, player=$('player')
+const get=t=>data[t]?.data||{}, loud=get('audio.loudness'), clock=data['video.timeline']?.span||shots[0], offset=clock.start_us
+const sec=t=>(t/1e6).toFixed(3)+' s', label={local_blur:'局部模糊',blur:'模糊',fixed:'固定',horizontal:'水平移动',vertical:'垂直移动',roll:'滚转',push_in:'推近候选',pull_out:'拉远候选',smooth:'平稳',variable:'波动',shake_candidate:'抖动候选',independent_candidate:'主体独立运动',follow_candidate:'跟拍候选',partial_follow_candidate:'部分跟随',mixed:'混合运动',screen_locked:'构图锁定'}
+const topics={'video.quality.risk':'画质提示','video.color':'镜头色彩','video.signal.sample':'信号码值','video.camera_motion.segment':'运镜','video.camera_motion.subject':'主体','video.camera_motion.stability':'稳定性','audio.silence':'静音','audio.impulse':'孤立脉冲','audio.dropout':'断音候选','audio.gap':'音频空档','audio.clipping.longest':'削波候选','audio.dialogue.balance':'对白平衡','audio.high_tone':'持续高频','audio.speech.segment':'语音','video.lighting.flicker':'闪烁候选'}
+function add(parent,tag,text){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
+$('name').textContent=data.file
+for(const [k,v] of [['时长',sec(clock.end_us-offset)],['帧数',get('video.timeline').frames],['镜头',shots.length],['轨迹',get('video.tracking').tracks],['综合响度 / LUFS',loud.integrated_lufs],['真峰值 / dBTP',loud.true_peak_dbtp]])add(add($('stats'),'div',k),'span',v??'—')
+let current=-1
+function seek(t){if(player.getAttribute('src'))player.currentTime=Math.max(0,(t-offset)/1e6)}
+function show(i){
+ if(current===i)return
+ current=i
+ const s=shots[i],entries=s.evidence.slice().sort((a,b)=>a.start_us-b.start_us)
+ $('shot').textContent='镜头 '+String(i+1).padStart(2,'0');$('duration').textContent=sec(s.start_us)+' — '+sec(s.end_us)
+ for(const [j,b] of Array.from($('tabs').children).entries())b.classList.toggle('active',i===j)
+ $('list').replaceChildren();$('palette').replaceChildren()
+ for(const c of entries.find(e=>e.topic==='video.color')?.data.palette||[]){
+ const sw=add($('palette'),'div','');if(/^#[a-f0-9]{6}$/i.test(c.hex))sw.style.backgroundColor=c.hex
+ sw.style.flex=Number(c.fraction);sw.title=c.hex+' · '+(100*c.fraction).toFixed(1)+'%'}
+ const detail=e=>$('detail').textContent=JSON.stringify(e,null,2)
+ for(const e of entries){
+ const d=e.data,k=d.type||d.mode||d.stability||d.relation||'', btn=add($('list'),'button','')
+ add(btn,'time',sec(e.start_us));add(btn,'span',topics[e.topic]||e.topic);add(btn,'small',label[k]||k)
+ btn.onclick=()=>{seek(e.start_us);detail(e)}}
+ $('list').scrollTop=0;detail(entries[0]||s)
+ const f=entries.find(e=>e.topic==='video.signal.sample')?.data
+ $('note').textContent=f?[f.pixel_format,f.bit_depth+' bit',f.range||'范围未知',f.transfer||'传递函数未知',f.matrix||'矩阵未知'].join('   ·   '):'此镜头没有信号采样'
+}
+shots.forEach((s,i)=>{const b=add($('tabs'),'button','镜头 '+(i+1));b.onclick=()=>{show(i);seek(s.start_us)}})
+if(data.media)player.src=data.media
+$('file').onchange=e=>{const file=e.target.files[0];if(file)player.src=URL.createObjectURL(file)}
+player.ontimeupdate=()=>{const t=offset+player.currentTime*1e6+1;const i=shots.findIndex(s=>s.start_us<=t&&s.end_us>t);if(i>=0)show(i)}
+show(0)
+function draw(id,planes,colors){
+ const el=$(id),ctx=el.getContext('2d'),w=el.width=el.clientWidth*2,h=el.height=360
+ ctx.fillStyle='#263442';for(let i=1;i<8;i++){ctx.fillRect(i*w/8,0,1,h);ctx.fillRect(0,i*h/8,w,1)}
+ planes.forEach((p,k)=>{const n=p.length,dx=w/n/planes.length,dy=h/n,max=Math.log1p(Math.max(...p.flat()))
+ ctx.fillStyle=colors[k];p.forEach((row,y)=>row.forEach((v,x)=>{if(v){ctx.globalAlpha=Math.sqrt(Math.log1p(v)/max);ctx.fillRect((x+k*n)*dx,h-(y+1)*dy,dx+.5,dy+.5)}}))})
+}
+const scopes=get('video.scopes')
+if(scopes.waveform){draw('wave',[scopes.waveform],['#85eecd']);draw('rgb',scopes.rgb_parade,['#ff737c','#70e8a1','#67a7ff']);draw('vec',[scopes.vectorscope],['#fbc586'])}
+else $('scopes').style.display='none'
+</script></html>

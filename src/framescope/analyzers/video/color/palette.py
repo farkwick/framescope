@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from functools import lru_cache
 from math import log2
+from struct import Struct
 
 import cv2
 import numpy as np
@@ -70,10 +71,14 @@ def describe(values: np.ndarray, change: float | None) -> dict[str, JsonValue]:
     }
 
 
+_TIME = Struct("=qq")
+_RECORD = _TIME.size + 15 * 4 * np.dtype(np.float32).itemsize
+
+
 class Color:
     def __init__(self, *, per_frame: bool = False):
         self.shots = ShotSpans()
-        self.frames: list[tuple[TimeSpan, np.ndarray]] = []
+        self.frames = bytearray()
         self.per_frame = per_frame
 
     def bind_shots(self, spans: list[TimeSpan]) -> None:
@@ -82,18 +87,26 @@ class Color:
     def push(self, image: Image) -> None:
         self.shots.push(image)
         rgb = image.native_rgb if image.native_rgb is not None else image.rgb
-        self.frames.append((image.span, distribution(rgb).astype(np.float32)))
+        # Retain only fixed-width measurements while offline shot cuts are pending.
+        self.frames.extend(_TIME.pack(image.span.start_us, image.span.end_us))
+        self.frames.extend(distribution(rgb).astype(np.float32).tobytes())
 
     def finish(self) -> Iterator[Finding]:
         cursor = 0
+        previous_shot = None
         for span in self.shots.finish():
             total = np.zeros((15, 4))
             previous = None
             count = 0
             changes = 0.0
-            while cursor < len(self.frames) and self.frames[cursor][0].start_us < span.end_us:
-                frame, bins = self.frames[cursor]
-                duration = frame.end_us - frame.start_us
+            while cursor < len(self.frames):
+                start, end = _TIME.unpack_from(self.frames, cursor)
+                if start >= span.end_us:
+                    break
+                bins = np.frombuffer(
+                    self.frames, dtype=np.float32, count=60, offset=cursor + _TIME.size
+                ).reshape(15, 4)
+                duration = end - start
                 total += bins.astype(float) * duration
                 diff = None
                 if previous is not None:
@@ -104,14 +117,21 @@ class Color:
                     yield Finding(
                         topic="video.color.frame",
                         kind="observation",
-                        span=frame,
+                        span=TimeSpan(start_us=start, end_us=end),
                         data=describe(bins, diff),
                     )
                 previous = bins[:, 0]
-                cursor += 1
+                cursor += _RECORD
             metrics = describe(
                 total / (span.end_us - span.start_us), changes / count if count else None
             )
+            weights = total[:, 0] / total[:, 0].sum()
+            metrics["previous_shot_palette_distance"] = (
+                float(np.abs(weights - previous_shot).sum() / 2)
+                if previous_shot is not None
+                else None
+            )
+            previous_shot = weights
             yield Finding(topic="video.color", kind="observation", span=span, data=metrics)
             gap = metrics["hue_separation_deg"]
             balance = metrics["warm_balance"]

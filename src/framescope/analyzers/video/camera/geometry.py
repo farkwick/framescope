@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from math import atan2, degrees, hypot, log
+from struct import Struct
 from typing import cast
 
 import cv2
@@ -67,6 +68,10 @@ def shared_estimate(previous: Image, current: Image) -> Transform | None:
     return cast(Transform | None, current.pair_cache[key])
 
 
+# Two source timestamps, discontinuity flag, fit presence and six doubles.
+_PENDING = Struct("=qq??6d")
+
+
 class Camera:
     def __init__(self, *, per_frame: bool = False):
         self.previous: Image | None = None
@@ -77,7 +82,7 @@ class Camera:
         self.jitter = 0.0
         self.samples = 0
         self.shots: list[TimeSpan] | None = None
-        self.pending: list[tuple[TimeSpan, bool, Transform | None]] = []
+        self.pending = bytearray()
 
     def bind_shots(self, spans: list[TimeSpan]) -> None:
         self.shots = spans
@@ -92,7 +97,15 @@ class Camera:
             self._record(prev.span, cut, fit)
         else:
             # Keep measurements only. Offline shot boundaries arrive at finish.
-            self.pending.append((prev.span, cut, fit))
+            self.pending.extend(
+                _PENDING.pack(
+                    prev.span.start_us,
+                    prev.span.end_us,
+                    cut,
+                    fit is not None,
+                    *(fit or (0.0,) * 6),
+                )
+            )
 
     def _record(self, span: TimeSpan, cut: bool, fit: Transform | None) -> None:
         dt = (span.end_us - span.start_us) / 1e6
@@ -150,9 +163,10 @@ class Camera:
     def finish(self) -> Iterator[Finding]:
         if self.shots is not None:
             boundaries = {s.start_us for s in self.shots[1:]}
-            for span, cut, fit in self.pending:
-                discontinuity = cut or span.end_us in boundaries
-                self._record(span, discontinuity, None if discontinuity else fit)
+            for start, end, cut, valid, *values in _PENDING.iter_unpack(self.pending):
+                discontinuity = cut or end in boundaries
+                fit = cast(Transform, tuple(values)) if valid and not discontinuity else None
+                self._record(TimeSpan(start_us=start, end_us=end), discontinuity, fit)
             self.pending.clear()
         eligible = sum(self.modes.values()) - self.modes.get("discontinuity", 0)
         measured = eligible - self.modes.get("unknown", 0)

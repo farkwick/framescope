@@ -43,3 +43,34 @@ def test_shared_pass(make_video, monkeypatch, details):
 def test_details_needs_video():
     result = CliRunner().invoke(app, ["analyze", "test.mp4", "--details"])
     assert result.exit_code == 1 and "requires --video" in result.output
+
+
+def test_large_redirected_report_preserves_all_utf8_fields(make_video):
+    path = make_video([20, 20, 180, 180])
+    result = CliRunner().invoke(
+        app, ["analyze", str(path), "--events", "--scopes", "--max-width", "48"]
+    )
+    assert result.exit_code == 0, result.output[:300]
+    report = Report.model_validate_json(result.stdout)
+    rows = [e for a in report.analyses for e in a.findings]
+    assert next(e for e in rows if e.topic == "video.timeline").data["max_width"] == 48
+    assert sum(e.topic == "event.shot_review" for e in rows) == 2
+    assert any(e.topic == "video.scopes" for e in rows)
+
+
+def test_review_offline_escapes_source_and_refuses_overwrite(make_video, tmp_path):
+    import json
+
+    cli = CliRunner()
+    path = make_video([20, 20, 180, 180])
+    payload = json.loads(cli.invoke(app, ["analyze", str(path), "--events"]).stdout)
+    payload["source"] = "</script><script>unsafe()</script>"
+    source = tmp_path / "analysis.json"
+    source.write_text(json.dumps(payload), encoding="utf8")
+    page = tmp_path / "report.html"
+    args = ["review", str(source), "--output", str(page)]
+    assert cli.invoke(app, args).exit_code == 0
+    text = page.read_text(encoding="utf8")
+    assert payload["source"] not in text and "__REPORT__" not in text
+    assert cli.invoke(app, args).exit_code != 0
+    assert page.read_text(encoding="utf8") == text

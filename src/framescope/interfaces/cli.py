@@ -96,6 +96,15 @@ def analyze(
     shot_dml: int | None = typer.Option(
         None, "--shot-dml", min=0, help="DirectML adapter index for neural shots (default CPU)."
     ),
+    max_width: int = typer.Option(
+        640,
+        "--max-width",
+        min=32,
+        help="Analysis image width ceiling. Native color samples retain source resolution.",
+    ),
+    scopes: bool = typer.Option(
+        False, "--scopes", help="Sample native signal levels and RGB scopes. Enables video."
+    ),
     details: bool = typer.Option(
         False, "--details", help="Include frame measurements or 100 ms audio energy."
     ),
@@ -195,7 +204,7 @@ def analyze(
             validate_detector(
                 shot_detector or os.getenv("FRAMESCOPE_SHOT_DETECTOR", "builtin"), shot_dml
             )
-        video = video or shot_detector not in (None, "builtin")
+        video = video or scopes or max_width != 640 or shot_detector not in (None, "builtin")
         _validate_output_dirs(
             {"stems-dir": stems_dir, "masks-dir": masks_dir, "depth-dir": depth_dir}
         )
@@ -324,6 +333,10 @@ def analyze(
                     shot_dml = int(os.environ["FRAMESCOPE_SHOT_DML"])
                 create_shots = shot_factory(detector, dml=shot_dml)
                 processors = []
+                if scopes:
+                    from framescope.analyzers.video.color.scopes import Scopes
+
+                    processors.append(Scopes)
                 if objects:
                     from framescope.analyzers.video.objects import MODEL_KEY as OBJECT_KEY
                     from framescope.analyzers.video.objects import Objects
@@ -385,6 +398,7 @@ def analyze(
                         partial(Saliency, per_frame=details),
                         *processors,
                         stream_index=stream_index,
+                        max_width=max_width,
                         enrich=enrichment,
                     )
                 )
@@ -419,9 +433,27 @@ def fuse_events(source: Path, tolerance_ms: int = typer.Option(120, "--tolerance
 
 
 def _output(report: Report) -> None:
-    payload = report.model_dump_json(indent=2)
-    # Windows pipes can default to a legacy local code page.
-    typer.echo(payload if sys.stdout.isatty() else payload.encode("utf-8"))
+    if sys.stdout.isatty():
+        typer.echo(report.model_dump_json(indent=2))
+        return
+    # Serialize one finding at a time to avoid a second report-sized allocation.
+    buffer = bytearray(report.model_dump_json(exclude={"analyses"})[:-1].encode())
+    buffer.extend(b',"analyses":[')
+    for i, analysis in enumerate(report.analyses):
+        if i:
+            buffer.extend(b",")
+        buffer.extend(analysis.model_dump_json(exclude={"findings"})[:-1].encode())
+        buffer.extend(b',"findings":[')
+        for j, finding in enumerate(analysis.findings):
+            if j:
+                buffer.extend(b",")
+            buffer.extend(finding.model_dump_json().encode())
+            if len(buffer) >= 65536:
+                typer.echo(bytes(buffer), nl=False)
+                buffer.clear()
+        buffer.extend(b"]}")
+    buffer.extend(b"]}")
+    typer.echo(bytes(buffer))
 
 
 @app.command()
@@ -430,3 +462,19 @@ def schema():
     import json
 
     typer.echo(json.dumps(Report.model_json_schema(), indent=2))
+
+
+@app.command()
+def review(
+    source: Path,
+    output: Annotated[Path, typer.Option("--output", "-o")],
+    media: Annotated[Path | None, typer.Option("--media")] = None,
+):
+    """Create an offline HTML review. Optional video must be beside the output."""
+    from .review import render_review
+
+    try:
+        render_review(Report.model_validate_json(source.read_bytes()), output, media)
+    except (ValueError, OSError, TypeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc

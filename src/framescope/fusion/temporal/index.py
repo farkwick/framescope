@@ -53,7 +53,26 @@ AUDIO_CONTEXT = (
     "audio.dialogue.turn",
 )
 
+REVIEW_TOPICS = (
+    "video.color",
+    "video.signal.sample",
+    "video.quality.risk",
+    "video.lighting.flicker",
+    "video.camera_motion.segment",
+    "video.camera_motion.stability",
+    "video.camera_motion.subject",
+    "audio.dialogue.balance",
+    "audio.impulse",
+    "audio.dropout",
+    "audio.high_tone",
+    "audio.gap",
+    "audio.silence",
+    "audio.clipping.longest",
+    "audio.speech.segment",
+)
+
 TOPICS = {
+    *REVIEW_TOPICS,
     *AUDIO_CONTEXT,
     "video.shot",
     "video.tracking.track",
