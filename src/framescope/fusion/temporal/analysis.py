@@ -145,9 +145,34 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
             )
 
 
+def timeline_alignment(index: Index) -> dict[str, JsonValue] | None:
+    """Compare presentation coverage only. Intent and content sync are unknown."""
+    audio, video = index["audio.timeline"].rows, index["video.timeline"].rows
+    if len(audio) != 1 or len(video) != 1:
+        return None
+    a, v = audio[0].span, video[0].span
+    start, end = max(a.start_us, v.start_us), min(a.end_us, v.end_us)
+    overlap = max(0, end - start)
+    missing = 0
+    cursor = start
+    for gap in index["audio.gap"].rows:
+        left, right = max(cursor, gap.span.start_us), min(end, gap.span.end_us)
+        if right > left:
+            missing += right - left
+            cursor = right
+    return {
+        "audio_start_minus_video_us": a.start_us - v.start_us,
+        "audio_end_minus_video_us": a.end_us - v.end_us,
+        "video_end_estimated": video[0].data.get("estimated_end"),
+        "overlap_us": overlap,
+        "gap_in_overlap_us": missing,
+        "video_audio_coverage": (overlap - missing) / (v.end_us - v.start_us),
+    }
+
+
 class TemporalEvents:
     name = "temporal.events"
-    version = "2"
+    version = "3"
 
     def __init__(self, *, tolerance_us: int = 120000):
         if tolerance_us < 0:
@@ -190,6 +215,7 @@ class TemporalEvents:
                     "events": len(events),
                     "counts": {k: v for k, v in counts.items()},
                     "audio_tolerance_us": self.tolerance_us,
+                    "timeline_alignment": timeline_alignment(index),
                 },
             )
         )

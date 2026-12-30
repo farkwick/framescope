@@ -193,3 +193,27 @@ def test_visual_sound_windows_do_not_create_sync_evidence():
     assert len(a["audio_context"]) == 1
     match = a["audio_context"][0]
     assert match["overlap_us"] == 120000 and match["review"] and match["label"] == "impact"
+
+
+def test_alignment_reports_offsets_and_excludes_only_missing_audio():
+    r = report(
+        row("video.timeline", 0, 1000000, estimated_end=True),
+        row("audio.timeline", -80000, 900000),
+        row("audio.silence", 0, 300000),
+        row("audio.gap", -50000, 10000),
+        row("audio.gap", 400000, 450000),
+        row("audio.gap", 430000, 480000),
+    )
+    data = TemporalEvents().fuse(r).analyses[-1].findings[-1].data
+    assert data["timeline_alignment"] == {
+        "audio_start_minus_video_us": -80000,
+        "audio_end_minus_video_us": -100000,
+        "video_end_estimated": True,
+        "overlap_us": 900000,
+        "gap_in_overlap_us": 90000,
+        "video_audio_coverage": 0.81,
+    }
+    assert (
+        TemporalEvents().fuse(report()).analyses[-1].findings[-1].data["timeline_alignment"]
+        is None
+    )

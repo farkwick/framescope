@@ -72,6 +72,8 @@ TOPICS = {
     "audio.speech.word",
     "audio.onset",
     "audio.beat",
+    "audio.timeline",
+    "video.timeline",
     "audio.gap",
     "audio.silence",
 }

@@ -58,6 +58,7 @@ uv run --extra speech framescope analyze sample.mp4 --video --speech-model ./mod
 | audio.levels / audio.energy | 保留全声道合计值，channels 另列各声道的样本峰值和均方根电平（dBFS）、首次峰值时间 peak_us、峰值因数 crest_factor_db、归一化直流偏移 dc_offset 及接近满幅的样本数。声道 index 从零开始，按解码顺序。静音声道电平、峰值时间和峰值因数为 null。这里的样本峰值不含采样点之间的真峰值估算。`--details` 增加约 100 ms 分辨率的电平曲线 |
 | audio.silence | 20 ms 窗口的 RMS 不高于 −50 dBFS，持续至少 250 ms |
 | audio.near_full_scale | 任意声道样本达到 −0.1 dBFS 的 20 ms 窗口，提示可能过载 |
+| audio.clipping.longest | 每声道最长的一段疑似削波，按源样本定位。至少 3 个连续同极性样本的绝对幅度达到 32767/32768，遇时间戳空档断开。audio.levels 的各声道另含候选段数、样本数和最长长度。单个峰值或采样点之间的过载不触发此项 |
 | audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和局部 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
 | audio.speech.segment / audio.speech.word | 转录分段、模型词项及时间戳。词项粒度随模型与语言而异 |
 
@@ -88,6 +89,9 @@ framescope analyze film.mp4 --film-stems models/audio/tiger.int8.onnx --stems-di
 - `--rhythm` 在连续输入的短尾块复用前一组拍点，只接受有实际起音支持的结果。局部速度变化需要两侧都有足够规则的起音，时间戳断开后重置，渐变速度、切分节奏和半倍速仍需复核。
 - `--audio-profile` 包含节奏分析。以约 100 ms 窗口计算声道功率谱，按 250 Hz 和 2 kHz 分频。每个解码块汇总 `audio.spectrum`。结合能量和频带变化提议 `audio.structure.section`，输出相对能量、变化量、趋势和峰值窗，不能直接确定主副歌。双声道每秒提供 `audio.stereo` 能量平衡、相关性和单声道抵消风险。
 - `--loudness` 调用 PATH 中的 FFmpeg ebur128，额外解码所选流，报告综合 LUFS、响度范围 LU 和真峰值 dBTP。门限以下综合响度、无法测量的范围和静音真峰值可为空。间断处按实际解码样本计量。
+- `audio.loudness` 的 max_momentary_lufs 和 max_short_term_lufs 为 FFmpeg 每 100 ms 输出的 400 ms 和 3 秒响度窗口最大值。peak_to_loudness_db 为真峰值减综合响度。short_term_windows 统计高于 −120 LUFS 的短期读数。若可用读数少于两个，或响度范围超过短期读数跨度 0.2 LU 以上，lra_review 提示复核。保留原始 lra_lu，避免将极短片段的范围读数直接当作节目动态。
+- `--audio-profile` 还按解码布局对多声道音频的左右对应声道生成 `audio.channel_pair`。例如 FL/FR、BL/BR 和 SL/SR 各自计算，排除中置与 LFE。right_minus_left_db 为右减左 RMS 电平差，negative_correlation 表示去直流后的零延迟相关系数低于 −0.8。相关系数不能确定接线错误。双声道未命名时保留原顺序，并标记 unspecified。多声道布局未知时跳过配对，仍输出各声道电平。audio.timeline 中可查 channel_names、layout_known、decoded_us 和 gap_us。
+- `--events` 在各有一条音视频时间轴时输出 `event.summary.timeline_alignment`。起止差均为音频时间减视频时间，正数表示音频较晚。video_audio_coverage 为视频时长中有音频样本覆盖的比例，扣除重叠区内的音频空档，保留静音。video_end_estimated 提示画面结束时间是否为估计值。时间戳覆盖率无法验证口型或内容同步。
 - `--audio-model` 使用本机 [CLAP](https://huggingface.co/laion/clap-htsat-unfused) 目录，按最长 3 秒窗口比较文本候选与音频的余弦相似度。主类别决定是否展开声音事件、乐器、曲风、音乐感知或说话表达。前两项分差低于 0.03 时标记 review，主类存疑时停止向下推断。该阈值为复核提示，分数未经概率校准。单一主类可能遗漏混音中的弱声源。
 - `--speaker-model` 需要转录及 `speakers` 依赖，支持 [Sherpa 说话人嵌入](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)。从转录分段和词间停顿提取发言，以余弦相似度聚类。短于 0.8 秒的发言保留空编号。多人重叠、跨句切换和跨文件身份不作保证。
 - 分轨二选一。音乐用 [HTDemucs](https://huggingface.co/adefossez/HTDemucs) 四轨 safetensors，影视用 [TIGER DnR](https://huggingface.co/audiojs/tiger-dnr) 三轨 ONNX，后者需要 `onnx` 依赖且输出单声道。输入支持单或双声道。默认输出 44.1 kHz 分轨能量、峰值与活跃占比。指定全新目录时按解码块写 16 位 WAV，文件名含流编号、源起点微秒和轨名。块间独立推理，注意边界、串音及超过满幅的样本。音轨可作为独立输入继续分析。

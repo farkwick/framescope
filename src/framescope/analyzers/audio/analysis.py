@@ -22,7 +22,7 @@ from .speech import transcribe
 
 class AudioAnalysis:
     name = "audio.analysis"
-    version = "3"
+    version = "4"
 
     def __init__(
         self,
@@ -64,19 +64,23 @@ class AudioAnalysis:
         contour: list[Frame] = []
         start = end = None
         stream = rate = channels = count = 0
+        names: tuple[str, ...] = ()
+        gap_us = 0
         for b in AudioReader(source, self.stream_index).blocks():
             if start is None:
                 start = b.start_us
             if end is not None and b.start_us > end:
+                gap_us += b.start_us - end
                 yield from sections(contour)
                 contour.clear()
                 yield Finding(
                     topic="audio.gap",
                     kind="observation",
                     span=TimeSpan(start_us=end, end_us=b.start_us),
-                    data={},
+                    data={"duration_us": b.start_us - end, "stream_index": b.stream},
                 )
             end = b.span.end_us
+            names = b.channel_names
             stream, rate, channels = b.stream, b.rate, b.samples.shape[0]
             count += b.samples.shape[1]
             yield from levels.push(b)
@@ -114,6 +118,10 @@ class AudioAnalysis:
                 "stream_index": stream,
                 "sample_rate": rate,
                 "channels": channels,
+                "channel_names": [*names],
+                "layout_known": bool(names) and all(n not in ("NONE", "UNK") for n in names),
+                "gap_us": gap_us,
+                "decoded_us": round(count * 1e6 / rate),
                 "samples_per_channel": count,
                 "rhythm_enabled": self.beats,
                 "profile_enabled": self.profile,

@@ -69,8 +69,15 @@ def test_meter(tmp_path, amplitude):
     if amplitude:
         assert data["integrated_lufs"] == pytest.approx(-23, abs=0.2)
         assert data["true_peak_dbtp"] == pytest.approx(-20, abs=0.2)
+        assert data["max_momentary_lufs"] == pytest.approx(-23, abs=0.2)
+        assert data["max_short_term_lufs"] == pytest.approx(-23, abs=0.2)
+        assert data["peak_to_loudness_db"] == pytest.approx(3, abs=0.2)
+        if float(str(data["lra_lu"])) > 0.3:
+            assert data["lra_review"] == "outside_observed_short_term_range"
     else:
         assert data["integrated_lufs"] is None and data["true_peak_dbtp"] is None
+        assert data["max_momentary_lufs"] is data["max_short_term_lufs"] is None
+        assert data["peak_to_loudness_db"] is None
 
 
 def test_profile_cli(tmp_path):
@@ -94,3 +101,40 @@ def test_profile_cli(tmp_path):
         ["--music-stems", "a", "--film-stems", "b"],
     ]:
         assert CliRunner().invoke(app, ["analyze", str(p), *flags]).exit_code == 1
+
+
+def test_named_surround_pcm_decode(tmp_path):
+    path = tmp_path / "channels.wav"
+    rate = 48000
+    tone = (10000 * np.sin(2 * np.pi * np.arange(rate) / 48)).astype(np.int16)
+    samples = np.stack([tone, -tone, tone * 0, tone * 0, tone, tone // 2])
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("pcm_s16le", rate=rate)
+        stream.codec_context.layout = "5.1"
+        frame = av.AudioFrame.from_ndarray(samples, format="s16p", layout="5.1")
+        frame.sample_rate = rate
+        for packet in stream.encode(frame):
+            out.mux(packet)
+        for packet in stream.encode(None):
+            out.mux(packet)
+    rows = list(AudioAnalysis(profile=True).analyze(path))
+    timeline = rows[-1].data
+    assert timeline["layout_known"]
+    assert timeline["channel_names"] == ["FL", "FR", "FC", "LFE", "BL", "BR"]
+    pairs = {r.data["pair"]: r.data for r in rows if r.topic == "audio.channel_pair"}
+    assert pairs["FL/FR"]["correlation"] == -1
+    assert pairs["BL/BR"]["right_minus_left_db"] == pytest.approx(-6.021, abs=0.002)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="optional meter")
+def test_inter_sample_peak_is_not_a_clipped_sample(tmp_path):
+    p = tmp_path / "isp.wav"
+    # A quarter-rate sine sampled halfway between its extrema.
+    x = np.tile([26000, 26000, -26000, -26000], 48000)
+    with wave.open(str(p), "wb") as f:
+        f.setparams((1, 2, 48000, 0, "NONE", "NONE"))
+        f.writeframes(x.astype("<i2").tobytes())
+    data = {e.topic: e.data for e in AudioAnalysis(meter=True).analyze(p)}
+    assert data["audio.levels"]["near_full_scale_samples"] == 0
+    assert "audio.clipping.longest" not in data
+    assert data["audio.loudness"]["above_full_scale"]

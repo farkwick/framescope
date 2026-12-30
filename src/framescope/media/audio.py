@@ -21,6 +21,8 @@ class Block:
     stream: int
     samples: np.ndarray  # planar float32, native rate
 
+    channel_names: tuple[str, ...] = ()
+
     def time(self, index: int) -> int:
         return self.start_us + round(index * 1_000_000 / self.rate)
 
@@ -66,7 +68,8 @@ class AudioReader:
                 )
                 if stream is None:
                     raise ValueError("No matching audio stream")
-                origin = offset = rate = count = channels = 0
+                origin = offset = rate = count = 0
+                names: tuple[str, ...] = ()
                 parts: list[np.ndarray] = []
                 converter = av.AudioResampler(format="fltp")
                 for f in container.decode(stream):
@@ -76,9 +79,11 @@ class AudioReader:
                     ts = to_us(f.pts, base)
                     if rate == 0:
                         rate = f.sample_rate
-                        channels = len(f.layout.channels)
+                        names = tuple(c.name for c in f.layout.channels)
                         origin = ts
-                    if rate != f.sample_rate or channels != len(f.layout.channels):
+                    if rate != f.sample_rate or names != tuple(
+                        c.name for c in f.layout.channels
+                    ):
                         raise ValueError("Audio format changed midstream")
                     drift = ts - origin - round((offset + count) * 1e6 / rate)
                     if abs(drift) > max(2, round(1e6 * base)):
@@ -90,6 +95,7 @@ class AudioReader:
                                 rate,
                                 stream.index,
                                 np.concatenate(parts, axis=1),
+                                names,
                             )
                         parts = []
                         origin, offset, count = ts, 0, 0
@@ -109,6 +115,7 @@ class AudioReader:
                                     rate,
                                     stream.index,
                                     np.concatenate(parts, axis=1),
+                                    names,
                                 )
                                 offset += count
                                 count = 0
@@ -119,6 +126,7 @@ class AudioReader:
                         rate,
                         stream.index,
                         np.concatenate(parts, axis=1),
+                        names,
                     )
                 elif not offset:
                     raise ValueError("Empty audio stream")
