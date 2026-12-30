@@ -11,6 +11,7 @@ import numpy as np
 
 from framescope.core import Finding, TimeSpan
 from framescope.infrastructure.models import ModelStore, Registry
+from framescope.infrastructure.models.acceleration import automatic_session, run_onnx
 from framescope.pipeline import Image
 
 from .detector import Shots
@@ -135,7 +136,11 @@ def _load(path: Path | None, key: str, digest: str, outputs: list[str], dml: int
         options.enable_mem_pattern = False
         providers.insert(0, ("DmlExecutionProvider", {"device_id": dml}))
     try:
-        session = ort.InferenceSession(str(path), options, providers=providers)
+        session = (
+            automatic_session(ort, str(path), options)
+            if dml is None
+            else ort.InferenceSession(str(path), options, providers=providers)
+        )
     except Exception as exc:
         raise RuntimeError(f"Cannot load shot detector: {exc}") from exc
     if dml is not None and "DmlExecutionProvider" not in session.get_providers():
@@ -196,8 +201,8 @@ class TransNetShots(_Boundaries):
             return
         batch = self.buffer + [self.buffer[-1]] * (100 - len(self.buffer))
         try:
-            outputs = self.session.run(
-                list(self.outputs), {"input": np.asarray(batch, np.float32)[None]}
+            outputs = run_onnx(
+                self.session, list(self.outputs), {"input": np.asarray(batch, np.float32)[None]}
             )
         except Exception as exc:
             raise RuntimeError(f"{self.name} inference failed: {exc}") from exc

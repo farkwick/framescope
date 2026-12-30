@@ -8,6 +8,8 @@ from typing import Protocol
 
 import numpy as np
 
+from .acceleration import prefer_cuda
+
 
 class Separator(Protocol):
     model: str
@@ -40,8 +42,19 @@ class HTDemucs:
             self.net = factory(**args).eval()
             names = f.keys()
             self.net.load_state_dict({k: f.get_tensor(k) for k in names})
+        self.device = prefer_cuda(self.torch, self.net)
 
     def split(self, stereo44: np.ndarray) -> dict[str, np.ndarray]:
+        try:
+            return self._split(stereo44)
+        except self.torch.cuda.OutOfMemoryError:
+            if self.device != "cuda":
+                raise
+            self.net.to("cpu")
+            self.device = "cpu"
+        return self._split(stereo44)
+
+    def _split(self, stereo44: np.ndarray) -> dict[str, np.ndarray]:
         with self.torch.inference_mode():
             mix = self.torch.from_numpy(stereo44)
             ref = mix.mean(0)
@@ -49,6 +62,10 @@ class HTDemucs:
             if float(std) < 1e-7:
                 std = mix.std(unbiased=False).clamp_min(1e-7)
             out = self.apply(
-                self.net, ((mix - ref.mean()) / std)[None], shifts=0, overlap=0.25
+                self.net,
+                ((mix - ref.mean()) / std)[None],
+                shifts=0,
+                overlap=0.25,
+                device=self.device,
             )[0]
-            return dict(zip(self.net.sources, (out * std + ref.mean()).numpy()))
+            return dict(zip(self.net.sources, (out.cpu() * std + ref.mean()).numpy()))

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .acceleration import automatic_session, run_onnx
+
 SIZE = 529200
 FFT = 2048
 HOP = 512
@@ -41,7 +43,7 @@ class Tiger:
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 4
         self.model = "tiger-dnr:" + path.name
-        self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
+        self.session = automatic_session(ort, str(path), opts)
         if self.session.get_inputs()[0].name != "mix_spec":
             raise ValueError("Expected TIGER mix_spec ONNX")
 
@@ -53,7 +55,7 @@ class Tiger:
         for start in range(0, size, SIZE - overlap):
             end = min(start + SIZE, size)
             data = transform(np.pad(mono[start:end], (0, SIZE - (end - start))))
-            specs = self.session.run(["stems_spec"], {"mix_spec": data[None]})[0][0]
+            specs = run_onnx(self.session, ["stems_spec"], {"mix_spec": data[None]})[0][0]
             chunks = np.stack([inverse(pair) for pair in np.split(specs, 3)])[:, : end - start]
             if start:
                 ramp = np.linspace(0, 1, overlap, dtype=np.float32)

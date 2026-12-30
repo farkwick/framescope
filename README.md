@@ -10,14 +10,14 @@
 
 ```powershell
 uv venv
-uv pip install .\framescope-1.0.0-py3-none-any.whl
+uv pip install .\framescope-1.0.1-py3-none-any.whl
 .\.venv\Scripts\framescope.exe analyze input.mp4 --events --scopes --audio-profile --loudness > report.json
 .\.venv\Scripts\framescope.exe review report.json --output review.html --media input.mp4
 ```
 
 以上示例适用于有声音的视频。无声视频去掉 `--audio-profile --loudness`。直接打开 review.html 即可跳转镜头和查看证据。视频须与 HTML 在同一文件夹，浏览器需支持该编码。省略 `--media` 也可稍后在页面中选择本地视频。查验页包含分析结果和文件名，分享前应检查内容。Windows PowerShell 5.1 的重定向可能产生 UTF-16，建议使用 PowerShell 7.4+ 或 cmd 直接重定向 UTF-8 字节。
 
-从源码运行请在仓库目录使用下列命令。已有 ONNX Runtime 和 RF-DETR 权重时可加 `--cinematography --track-support --device cpu`，模型安装见下文。基础模式不需要下载深度学习权重。
+从源码运行请在仓库目录使用下列命令。已有 ONNX Runtime 和 RF-DETR 权重时可加 `--cinematography --track-support --device auto`，模型安装见下文。基础模式不需要下载深度学习权重。
 
 使用 Python 3.11+、uv。运行内置分析器需要将 FFmpeg 的 ffprobe 加入 PATH。
 
@@ -83,7 +83,7 @@ uv run --extra speech framescope analyze sample.mp4 --video --speech-model ./mod
 | audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和局部 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
 | audio.speech.segment / audio.speech.word | 转录分段、模型词项及时间戳。词项粒度随模型与语言而异 |
 
-信号和节奏分析只需基础依赖。转录使用可选的 `speech` 依赖和本机 Faster Whisper 目录，至少包含 model.bin、config.json、tokenizer.json。默认 CPU int8、语音活动过滤、自动识别语言。模型需提前备好，分析不联网下载。语音输入为 16 kHz 单声道，反相声道下混可能抵消。跨块语句和节奏可能被截断，复杂节奏可能出现倍速或半速估计。样本峰值不等同于真峰值，RMS 不代表 LUFS。
+信号和节奏分析只需基础依赖。转录使用可选的 `speech` 依赖和本机 Faster Whisper 目录，至少包含 model.bin、config.json、tokenizer.json。可用时优先 CUDA int8_float16，初始化或首段输出前失败则回退 CPU int8。启用语音活动过滤、自动识别语言。模型需提前备好，分析不联网下载。语音输入为 16 kHz 单声道，反相声道下混可能抵消。跨块语句和节奏可能被截断，复杂节奏可能出现倍速或半速估计。样本峰值不等同于真峰值，RMS 不代表 LUFS。
 
 ```python
 from pathlib import Path
@@ -134,6 +134,13 @@ uv pip install --python .venv-audio/Scripts/python.exe -r requirements-audio.txt
 SDK 可向 `AudioAnalysis` 注入实现 `AudioMatcher`、`Embedder` 和 `Separator` 协议的本地模型。分别使用 matcher、speaker 和 separator 参数。
 
 ## 本地模型管理与推理
+
+### 推理设备
+
+- 主体检测、姿态和深度默认使用 `--device auto`。需验证 CUDA 时指定 `--device cuda`，不支持时将报错。跟踪中的匹配与轨迹计算仍在 CPU 上运行。
+- TransNet V2、AutoShot 和 TIGER 使用 ONNX Runtime，自动优先 CUDA，初始化失败时改用 CPU。镜头模型显式指定 DirectML 时保留该选择。
+- CLAP 和 HTDemucs 需要支持 CUDA 的 PyTorch，模型无法迁移到显卡或推理时显存不足会退回 CPU。
+- 上述设备选项不控制视觉语义。Ollama 自行分配模型，可在推理期间查看同一服务的 `/api/ps` 中的 `size_vram` 及服务日志中的层分配。小显存机器建议分次跑不同模型，减少显存竞争。
 
 基础分析不需要推理依赖。使用单文件 ONNX 模型时，CPU 环境选 `uv sync --extra onnx`，已配置兼容 NVIDIA 驱动及 CUDA 运行库的环境选 `uv sync --extra cuda`。两种依赖互斥。运行时给 uv run 指定对应的 extra。
 
@@ -509,11 +516,16 @@ from pathlib import Path
 from framescope.analyzers.video.saliency import Saliency
 from framescope.pipeline import VideoAnalysis
 
+
 def inspect(image, maps):
     print(image.index, maps.static.shape, maps.motion is not None, maps.combined.max())
 
-results = list(VideoAnalysis(partial(Saliency, per_frame=True, on_maps=inspect))
-               .analyze(Path("sample.mp4")))
+
+results = list(
+    VideoAnalysis(partial(Saliency, per_frame=True, on_maps=inspect)).analyze(
+        Path("sample.mp4")
+    )
+)
 ```
 
 ### 技术画质

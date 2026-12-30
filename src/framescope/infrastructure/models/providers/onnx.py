@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from ..acceleration import preload, run_onnx
 from ..registry import Manifest, ModelUnavailable
 from ..runtime import Device
 
@@ -19,7 +20,8 @@ def _ort():
 
 
 class OnnxSession:
-    def __init__(self, session: Any):
+    def __init__(self, session: Any, *, auto: bool = False):
+        self._auto = auto
         self._session = session
         self.device = "cuda" if "CUDAExecutionProvider" in session.get_providers() else "cpu"
         self.inputs = tuple(node.name for node in session.get_inputs())
@@ -31,7 +33,12 @@ class OnnxSession:
         if set(inputs) != set(self.inputs):
             raise ValueError(f"Expected inputs {self.inputs}, received {tuple(inputs)}")
         try:
-            values = self._session.run(list(self.outputs), dict(inputs))
+            values = run_onnx(self._session, list(self.outputs), dict(inputs), auto=self._auto)
+            if (
+                self.device == "cuda"
+                and "CUDAExecutionProvider" not in self._session.get_providers()
+            ):
+                self.device = "cpu"
         except Exception as exc:
             raise ValueError(f"ONNX inference failed: {exc}") from exc
         return dict(zip(self.outputs, values, strict=True))
@@ -63,8 +70,10 @@ class OnnxProvider:
         for candidate in candidates:
             name = "CUDAExecutionProvider" if candidate == "cuda" else "CPUExecutionProvider"
             try:
+                if candidate == "cuda":
+                    preload(_ort())
                 raw = _ort().InferenceSession(str(path), providers=[name])
-                session = OnnxSession(raw)
+                session = OnnxSession(raw, auto=device == "auto")
                 if session.device != candidate and device != "auto":
                     session.close()
                     raise ModelUnavailable(f"Requested {candidate} could not be activated")

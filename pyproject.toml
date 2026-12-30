@@ -1,6 +1,6 @@
 [project]
 name = "framescope"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local media analysis with composable analyzers"
 readme = "README.md"
 requires-python = ">=3.11"
