@@ -259,6 +259,8 @@ SDK 使用 `Objects(detector, cinematography=True, pose_session=pose_model)`。�
 
 - `video.shot_scale.frame` 输出主要主体的面积、归一化边界、判定依据、原始及平滑景别（远景、全景、中景、近景、特写）。人体可用姿态辅助判断，其他主体按画幅占比估计。未检测到主体时景别为空。同一镜头连续同一主体才比较松紧变化。
 - `video.camera_motion.step` 描述当前帧到下一帧，末帧没有后续帧对。背景位移速度以画宽、画高每秒表示，向右、向下为正。根据邻近最多五个有效帧对估计固定、水平、垂直、推近、拉远等候选，方向与背景位移相反。快速位移及稳定跟随另有候选标记。切镜或证据不足时返回 cut 或 unknown。
+- 纯滚转的 mode 从 `other` 改为 `roll`。复合运动可同时读取 direction、scale_candidate 和 roll_candidate。背景顺时针旋转时 rotation_deg_s 为正，相机的 roll_candidate 为 counterclockwise。尺度变化不能区分光学变焦、后期缩放和摄影机前后移动。inlier_fraction 表示参与最终拟合的特征点中有多少符合该变换，不能当作运镜分类的正确概率。
+- `video.camera_motion.segment` 汇总连续且主类型、方向、尺度与滚转候选均相同的帧对。按源时间加权报告平均速度和平均内点比例。帧对起点范围为 [frame, end_frame)，不跨越切镜、时间断点或拟合失败的帧对。单个帧对也可能构成片段。跟随主体的 ID 和快速摇移候选请查对应的 step。
 
 景别是相对于当前主体的估计。单目画面不能可靠区分物理推进、光学变焦和后期缩放，快速主体运动也可能影响背景估计。
 

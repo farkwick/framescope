@@ -24,8 +24,23 @@ def estimate(a: np.ndarray, b: np.ndarray, background: np.ndarray | None = None)
     matrix, inliers = cv2.estimateAffinePartial2D(
         src, dst, method=cv2.RANSAC, ransacReprojThreshold=1.5
     )
-    if matrix is None or inliers is None or inliers.sum() < 6 or inliers.mean() < 0.55:
+    if matrix is None or inliers is None or inliers.sum() < 6:
         return None
+    if inliers.mean() < 0.55:
+        # Retry marginal fits on broadly supported, cycle-consistent LK tracks.
+        # Never rescue a tiny moving patch by discarding most of the image.
+        if len(src) < 24 or inliers.mean() < 0.4:
+            return None
+        back, ok, _ = cv2.calcOpticalFlowPyrLK(b, a, dst.reshape(-1, 1, 2), None)
+        reliable = (ok.ravel() == 1) & (np.linalg.norm(back.reshape(-1, 2) - src, axis=1) < 1)
+        if reliable.mean() < 0.75:
+            return None
+        src, dst = src[reliable], dst[reliable]
+        matrix, inliers = cv2.estimateAffinePartial2D(
+            src, dst, method=cv2.RANSAC, ransacReprojThreshold=1.5
+        )
+        if matrix is None or inliers is None or inliers.mean() < 0.6:
+            return None
     h, w = a.shape
     coverage = cv2.contourArea(cv2.convexHull(src[inliers.ravel() == 1])) / (h * w)
     if coverage < 0.1:

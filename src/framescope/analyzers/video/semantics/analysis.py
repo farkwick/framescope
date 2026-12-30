@@ -83,7 +83,15 @@ class Semantics:
                 }
             elif f.topic == "video.camera_motion.step":
                 evidence.setdefault(ts, {})["camera_to_next"] = {
-                    k: d[k] for k in ("mode", "direction", "follow_candidate")
+                    k: d[k]
+                    for k in (
+                        "mode",
+                        "direction",
+                        "follow_candidate",
+                        "scale_candidate",
+                        "roll_candidate",
+                    )
+                    if k in d
                 }
             elif f.topic == "video.objects.frame":
                 obs = observation(f.span, d)

@@ -62,3 +62,28 @@ def test_rates_follow_elapsed_time_and_skip_selected_cut():
     assert [
         r.data["vx_px_s"] for r in rows if r.topic == "video.camera.transform"
     ] == pytest.approx([10] * 3)
+
+
+@pytest.mark.parametrize("lost,accepted", [(8, True), (11, False)])
+def test_marginal_flow_requires_broad_round_trip_support(monkeypatch, lost, accepted):
+    from framescope.analyzers.video.camera.geometry import estimate
+
+    points = np.array([[[x, y]] for y in range(5, 96, 10) for x in (5, 35, 65, 95)], np.float32)
+    monkeypatch.setattr(cv2, "goodFeaturesToTrack", lambda *a, **kw: points)
+    forward = points.copy()
+    forward[::2, 0, 0] += 3
+    forward[1::2, 0, 0] -= 6
+    reverse = points.copy()
+    reverse[1 : lost * 2 : 2] += 5
+    sequence = iter((forward, reverse))
+    monkeypatch.setattr(
+        cv2,
+        "calcOpticalFlowPyrLK",
+        lambda *a: (next(sequence), np.ones((40, 1), np.uint8), None),
+    )
+    gray = np.zeros((100, 100), np.uint8)
+    result = estimate(gray, gray)
+    if accepted:
+        assert result and result[0] == pytest.approx(3)
+    else:
+        assert result is None

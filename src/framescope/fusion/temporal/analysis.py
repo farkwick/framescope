@@ -125,8 +125,9 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
                         data["scale_at_peak"] = r.data["scale"]
                 for r in index["video.camera_motion.step"].overlap(point):
                     data["camera_at_peak"] = {
-                        "mode": r.data["mode"],
-                        "direction": r.data["direction"],
+                        k: r.data[k]
+                        for k in ("mode", "direction", "scale_candidate", "roll_candidate")
+                        if k in r.data
                     }
             yield event(
                 "action",
