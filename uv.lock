@@ -7,6 +7,7 @@ resolution-markers = [
 ]
 conflicts = [[
     { package = "framescope", extra = "cuda" },
+    { package = "framescope", extra = "directml" },
     { package = "framescope", extra = "onnx" },
 ]]
 
@@ -224,8 +225,14 @@ dependencies = [
 cuda = [
     { name = "onnxruntime-gpu" },
 ]
+directml = [
+    { name = "onnxruntime-directml", marker = "sys_platform == 'win32'" },
+]
 onnx = [
     { name = "onnxruntime" },
+]
+shots = [
+    { name = "scenedetect-headless" },
 ]
 speakers = [
     { name = "sherpa-onnx" },
@@ -247,13 +254,15 @@ requires-dist = [
     { name = "faster-whisper", marker = "extra == 'speech'", specifier = ">=1.2.1,<2" },
     { name = "numpy", specifier = ">=2,<3" },
     { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.20,<2" },
+    { name = "onnxruntime-directml", marker = "sys_platform == 'win32' and extra == 'directml'", specifier = ">=1.24,<2" },
     { name = "onnxruntime-gpu", marker = "extra == 'cuda'", specifier = ">=1.20,<2" },
     { name = "opencv-python-headless", specifier = ">=4.10" },
     { name = "pydantic", specifier = ">=2.10,<3" },
+    { name = "scenedetect-headless", marker = "extra == 'shots'", specifier = ">=0.7.4,<0.8" },
     { name = "sherpa-onnx", marker = "extra == 'speakers'", specifier = ">=1.12,<3" },
     { name = "typer", specifier = ">=0.15,<1" },
 ]
-provides-extras = ["speakers", "speech", "onnx", "cuda"]
+provides-extras = ["shots", "directml", "speakers", "speech", "onnx", "cuda"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -400,6 +409,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz", hash = "sha256:bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba", size = 8729, upload-time = "2022-08-14T12:40:10.846Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b3/38/89ba8ad64ae25be8de66a6d463314cf1eb366222074cfda9ee839c56a4b4/mdurl-0.1.2-py3-none-any.whl", hash = "sha256:84008a41e51615a49fc9966191ff91509e3c40b939176e643fd50a5c2196b8f8", size = 9979, upload-time = "2022-08-14T12:40:09.779Z" },
+]
+
+[[package]]
+name = "mpmath"
+version = "1.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e0/47/dd32fa426cc72114383ac549964eecb20ecfd886d1e5ccf5340b55b02f57/mpmath-1.3.0.tar.gz", hash = "sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f", size = 508106, upload-time = "2023-03-07T16:47:11.061Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl", hash = "sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c", size = 536198, upload-time = "2023-03-07T16:47:09.197Z" },
 ]
 
 [[package]]
@@ -616,13 +634,32 @@ wheels = [
 ]
 
 [[package]]
+name = "onnxruntime-directml"
+version = "1.24.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "flatbuffers" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-cuda' and (extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-onnx') or extra == 'extra-10-framescope-directml' and extra == 'extra-10-framescope-onnx'" },
+    { name = "numpy", version = "2.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-cuda' and (extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-onnx') or extra == 'extra-10-framescope-directml' and extra == 'extra-10-framescope-onnx'" },
+    { name = "packaging" },
+    { name = "protobuf" },
+    { name = "sympy" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/90/99566dc6398028e7691a5b12720fd85f757a0901818b84599d28abb3f085/onnxruntime_directml-1.24.4-cp311-cp311-win_amd64.whl", hash = "sha256:96642a787e5a6f33bf043521c0f06eb1eb663f6b830e5862a2026d03f9c90543", size = 25106000, upload-time = "2026-03-17T21:47:15.438Z" },
+    { url = "https://files.pythonhosted.org/packages/88/ea/33814eb0ec96775eda4c1d30b0d86e91d7d2cd0d84c66d3915aef0e06fa3/onnxruntime_directml-1.24.4-cp312-cp312-win_amd64.whl", hash = "sha256:f2ecb68b7b7b259d2ef3112ae760149f9b5a1e7c0fbb73d539da6250a648a614", size = 25111930, upload-time = "2026-03-17T21:47:18.419Z" },
+    { url = "https://files.pythonhosted.org/packages/60/53/2bd2696fac19cf8ca55496a0bcfe431f3aff9579eabbb0e231dc238acf6f/onnxruntime_directml-1.24.4-cp313-cp313-win_amd64.whl", hash = "sha256:2f1031cb2281e5b27cca9efe0b9399317c7286e4d226f7a79d4ab79bbd94d19e", size = 25112253, upload-time = "2026-03-17T21:47:22.043Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/04/816932a3ade867a687e406716ca76e0774c6b921545b45818e3ebfcc54ce/onnxruntime_directml-1.24.4-cp314-cp314-win_amd64.whl", hash = "sha256:51d86bb949488e572b00422f344990a4a81d982416d73b6c0e4ced2bcd423d19", size = 25571098, upload-time = "2026-03-17T21:47:25.461Z" },
+]
+
+[[package]]
 name = "onnxruntime-gpu"
 version = "1.32.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "flatbuffers" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.12' and extra == 'extra-10-framescope-cuda') or (extra == 'extra-10-framescope-cuda' and extra == 'extra-10-framescope-onnx')" },
-    { name = "numpy", version = "2.6.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.12' and extra == 'extra-10-framescope-cuda') or (extra == 'extra-10-framescope-cuda' and extra == 'extra-10-framescope-onnx')" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' and extra == 'extra-10-framescope-cuda' or extra == 'extra-10-framescope-cuda' and (extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-onnx') or extra == 'extra-10-framescope-directml' and extra == 'extra-10-framescope-onnx'" },
+    { name = "numpy", version = "2.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' and extra == 'extra-10-framescope-cuda' or extra == 'extra-10-framescope-cuda' and (extra == 'extra-10-framescope-directml' or extra == 'extra-10-framescope-onnx') or extra == 'extra-10-framescope-directml' and extra == 'extra-10-framescope-onnx'" },
     { name = "packaging" },
     { name = "protobuf" },
 ]
@@ -673,6 +710,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a", size = 355877, upload-time = "2026-11-23T21:44:11.152Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", size = 140049, upload-time = "2026-11-23T21:44:09.531Z" },
+]
+
+[[package]]
+name = "platformdirs"
+version = "4.16.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/b8/8d/c3b0840a40572d99481fdec63432d5c628be59b9757f1c94252c6196a8b6/platformdirs-4.16.0.tar.gz", hash = "sha256:95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef", size = 90767, upload-time = "2026-12-18T00:04:30.806Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f3/6a/0fa5bfa0587d7d9285b6d07bfbd1b27bd73cfd934119bd58998e77550c4d/platformdirs-4.16.0-py3-none-any.whl", hash = "sha256:b1e850499b77dd0c1d949a34c72f54efa964c59e66eb94bcc9ea05ceeb33dc18", size = 95660, upload-time = "2026-12-18T00:04:29.487Z" },
 ]
 
 [[package]]
@@ -1000,6 +1046,23 @@ wheels = [
 ]
 
 [[package]]
+name = "scenedetect-headless"
+version = "0.7.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "opencv-python-headless" },
+    { name = "platformdirs" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ab/ab/0c7a59f90218e737bdad56958b009465ca90cc4d540e0f086d255d81d3a4/scenedetect_headless-0.7.4.tar.gz", hash = "sha256:fc54429338aa5ae8f39487710095f0ab2818816c8684ad5f473bf952c05195a2", size = 366755, upload-time = "2026-12-05T19:50:28.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/31/a8/d2d9785969fe61b04a31f0fe206282eb9664fc42e4e878a04e59bd0b6419/scenedetect_headless-0.7.4-py3-none-any.whl", hash = "sha256:7c4a700290d8f8387bf27d0bf563419d0f4475a78cad6a05c07de87e32a65a0a", size = 164013, upload-time = "2026-12-05T19:50:26.346Z" },
+]
+
+[[package]]
 name = "shellingham"
 version = "1.5.4"
 source = { registry = "https://pypi.org/simple" }
@@ -1084,6 +1147,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/d7/51/e03f00a0202f191d3f28748153bc04cba88991b8b7731e38acecb57fec56/sherpa_onnx_core-2.0.4-py3-none-win32.whl", hash = "sha256:e7c49de6c2124860e3cdc3e37c031d03e85541bbfa7b3d2c8afd9ecc65d711b4", size = 16063451, upload-time = "2026-12-09T10:04:27.092Z" },
     { url = "https://files.pythonhosted.org/packages/17/1c/c257f40d17c228c627961f7d65fbb2aa4397c7393cb6779b99eeb32f9947/sherpa_onnx_core-2.0.4-py3-none-win_amd64.whl", hash = "sha256:c4ae7a06bedc35b52f1278c2dbddd5d33758ae0573a11357bcf87577c8502574", size = 18346926, upload-time = "2026-12-09T10:31:36.427Z" },
     { url = "https://files.pythonhosted.org/packages/3c/de/545af9003993f8e0ba6b282c35dfe3c239e9527a8641ee48c0a28ac8da17/sherpa_onnx_core-2.0.4-py3-none-win_arm64.whl", hash = "sha256:426811f4dccde002b962a422e4baa77e17f4089f3eac018621fc0d8701244d43", size = 17480540, upload-time = "2026-12-09T13:53:21.662Z" },
+]
+
+[[package]]
+name = "sympy"
+version = "1.14.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "mpmath" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/83/d3/803453b36afefb7c2bb238361cd4ae6125a569b4db67cd9e79846ba2d68c/sympy-1.14.0.tar.gz", hash = "sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517", size = 7793921, upload-time = "2025-04-27T18:05:01.611Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a2/09/77d55d46fd61b4a135c444fc97158ef34a095e5681d0a6c10b75bf356191/sympy-1.14.0-py3-none-any.whl", hash = "sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5", size = 6299353, upload-time = "2025-04-27T18:04:59.103Z" },
 ]
 
 [[package]]

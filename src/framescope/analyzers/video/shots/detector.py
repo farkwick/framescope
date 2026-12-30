@@ -13,6 +13,8 @@ def _distance(a: np.ndarray, b: np.ndarray) -> float:
 class Shots:
     """RGB thumbnail differences with one frame of flash rejection."""
 
+    provides_shots = True
+
     def __init__(self, cut: float = 0.23):
         if not 0 < cut <= 1:
             raise ValueError("Invalid cut threshold")
@@ -20,6 +22,7 @@ class Shots:
         self.history: list[tuple[int, np.ndarray]] = []
         self.boundaries: list[tuple[int, str, float, int, int]] = []
         self.ramp: list[tuple[int, np.ndarray]] = []
+        self.ramp_change = 0.0
         self.start = self.end = 0
         self.flash = False
         self.previous_delta: float | None = None
@@ -30,7 +33,7 @@ class Shots:
             return
         start, a = run[0]
         end, b = run[-1]
-        change = _distance(a, b)
+        change = self.ramp_change
         if change < 0.18:
             return
         if a.mean() < 0.06:
@@ -68,10 +71,14 @@ class Shots:
             if self.ramp:
                 origin = self.ramp[0][1]
                 # A gradual transition should move consistently away from its origin.
-                if _distance(origin, b) < _distance(origin, a) + 0.65 * diff:
+                change = _distance(origin, b)
+                if change < self.ramp_change + 0.65 * diff:
                     self._close_ramp()
+                else:
+                    self.ramp_change = change
             if not self.ramp:
                 self.ramp.append((t, a))
+                self.ramp_change = diff
             self.ramp.append((u, b))
             if len(self.ramp) >= 120:
                 self._close_ramp()
@@ -113,3 +120,29 @@ class Shots:
             span=TimeSpan(start_us=start, end_us=self.end),
             data={},
         )
+
+
+class ShotSpans:
+    """Follow the pipeline detector or use native detection when run independently."""
+
+    def __init__(self):
+        self.native = Shots()
+        self.shared: list[TimeSpan] | None = None
+
+    def bind_shots(self, spans: list[TimeSpan]) -> None:
+        self.shared = spans
+
+    def push(self, image: Image) -> None:
+        if self.shared is None:
+            self.native.push(image)
+
+    def finish(self) -> list[TimeSpan]:
+        if self.shared is not None:
+            if not self.shared:
+                raise ValueError("Missing shot timeline")
+            return self.shared
+        return [
+            r.span
+            for r in self.native.finish()
+            if r.topic == "video.shot" and r.span is not None
+        ]

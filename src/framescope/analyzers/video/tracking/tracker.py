@@ -6,7 +6,7 @@ from math import hypot
 import numpy as np
 from pydantic import JsonValue
 
-from framescope.analyzers.video.shots import Shots
+from framescope.analyzers.video.shots.detector import ShotSpans
 from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
@@ -82,7 +82,7 @@ class Tracker:
         if max_gap_us < 0:
             raise ValueError("Negative track gap")
         self.max_gap_us = max_gap_us
-        self.shots = Shots()
+        self.shots = ShotSpans()
         self.sample_shots: list[int] = []
         self.samples: list[tuple[int, TimeSpan, list[Observation]]] = []
         self.active: dict[int, Track] = {}
@@ -222,9 +222,8 @@ class Tracker:
                 break
 
     def finish(self, labels: Mapping[int, str]) -> tuple[list[list[int]], list[Finding]]:
-        starts = [
-            f.span.start_us for f in self.shots.finish() if f.topic == "video.shot" and f.span
-        ]
+        spans = self.shots.finish()
+        starts = [s.start_us for s in spans]
         ids = []
         bridges = 0
         for index, (frame, span, obs) in enumerate(self.samples):
@@ -262,7 +261,10 @@ class Tracker:
                 current.append(t.number)
             ids.append(current)
         for t in list(self.active.values()):
-            self._end(t, self.shots.end, "end_of_stream", labels)
+            if t.shot < len(spans):
+                self._end(t, starts[t.shot], "cut", labels)
+            else:
+                self._end(t, spans[-1].end_us, "end_of_stream", labels)
         summary = Finding(
             topic="video.tracking",
             kind="inference",

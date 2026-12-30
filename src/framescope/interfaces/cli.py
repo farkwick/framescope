@@ -1,3 +1,4 @@
+import os
 import sys
 from contextlib import ExitStack
 from functools import partial
@@ -87,6 +88,14 @@ def analyze(
         None, "--language", help="Speech language code, e.g. zh. Default: auto."
     ),
     video: bool = typer.Option(False, "--video", help="Decode and analyze the video stream."),
+    shot_detector: str | None = typer.Option(
+        None,
+        "--shot-detector",
+        help="builtin, adaptive, autoshot, transnetv2, hybrid, fast-hybrid, fusion, consensus or cascade. Non-default enables video.",
+    ),
+    shot_dml: int | None = typer.Option(
+        None, "--shot-dml", min=0, help="DirectML adapter index for neural shots (default CPU)."
+    ),
     details: bool = typer.Option(
         False, "--details", help="Include frame measurements or 100 ms audio energy."
     ),
@@ -162,6 +171,11 @@ def analyze(
     track: bool = typer.Option(
         False, "--track", help="Track instances within each shot. Enables objects."
     ),
+    track_support: bool = typer.Option(
+        False,
+        "--track-support",
+        help="Report low-score evidence inside short gaps. Enables tracking.",
+    ),
     track_gap_ms: int = typer.Option(
         800,
         "--track-gap-ms",
@@ -175,6 +189,13 @@ def analyze(
 ):
     """Inspect a local media file and print a JSON report."""
     try:
+        if shot_detector is not None or shot_dml is not None:
+            from framescope.analyzers.video.shots import validate_detector
+
+            validate_detector(
+                shot_detector or os.getenv("FRAMESCOPE_SHOT_DETECTOR", "builtin"), shot_dml
+            )
+        video = video or shot_detector not in (None, "builtin")
         _validate_output_dirs(
             {"stems-dir": stems_dir, "masks-dir": masks_dir, "depth-dir": depth_dir}
         )
@@ -260,7 +281,7 @@ def analyze(
         if stabilize_depth and depth_ms:
             raise ValueError("--stabilize-depth requires --depth-ms 0")
         subject_motion = subject_motion or action or composition or cinematography
-        track = track or subject_motion or pose
+        track = track or track_support or subject_motion or pose
         if subject_motion and objects_ms:
             raise ValueError("--subject-motion requires --objects-ms 0")
         objects = objects or masks_dir is not None or track or refine_masks
@@ -287,9 +308,21 @@ def analyze(
                 from framescope.analyzers.video.motion import Motion
                 from framescope.analyzers.video.quality import Quality
                 from framescope.analyzers.video.saliency import Saliency
-                from framescope.analyzers.video.shots import Shots
+                from framescope.analyzers.video.shots import shot_factory
                 from framescope.pipeline import VideoAnalysis
 
+                detector = (
+                    shot_detector
+                    if shot_detector is not None
+                    else os.getenv("FRAMESCOPE_SHOT_DETECTOR", "builtin")
+                )
+                if (
+                    shot_detector is None
+                    and shot_dml is None
+                    and "FRAMESCOPE_SHOT_DML" in os.environ
+                ):
+                    shot_dml = int(os.environ["FRAMESCOPE_SHOT_DML"])
+                create_shots = shot_factory(detector, dml=shot_dml)
                 processors = []
                 if objects:
                     from framescope.analyzers.video.objects import MODEL_KEY as OBJECT_KEY
@@ -315,6 +348,7 @@ def analyze(
                             directory=masks_dir,
                             details=details,
                             track=track,
+                            track_support=track_support,
                             subject_motion=subject_motion,
                             composition=composition,
                             cinematography=cinematography,
@@ -341,7 +375,7 @@ def analyze(
 
                 analyzers.append(
                     VideoAnalysis(
-                        Shots,
+                        create_shots,
                         partial(Appearance, per_frame=details),
                         partial(Quality, per_frame=details),
                         partial(Motion, per_frame=details),

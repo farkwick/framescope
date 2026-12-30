@@ -14,8 +14,9 @@ from framescope.analyzers.video.pose import Pose
 from framescope.analyzers.video.saliency.maps import compute
 from framescope.analyzers.video.subject_motion import SubjectMotion
 from framescope.analyzers.video.tracking import Tracker
-from framescope.analyzers.video.tracking.association import describe
-from framescope.core import Finding
+from framescope.analyzers.video.tracking.association import Observation, describe
+from framescope.analyzers.video.tracking.support import support_events
+from framescope.core import Finding, TimeSpan
 from framescope.infrastructure.models import Session
 from framescope.media.sampling import SampleClock
 from framescope.pipeline import Image
@@ -75,6 +76,7 @@ class Objects:
         directory: Path | None = None,
         details: bool = False,
         track: bool = False,
+        track_support: bool = False,
         subject_motion: bool = False,
         composition: bool = False,
         cinematography: bool = False,
@@ -88,7 +90,9 @@ class Objects:
         self.cinematography = cinematography
         self.primary: list[tuple[int, Subject] | None] = []
         subject_motion = subject_motion or action or composition or cinematography
-        track = track or subject_motion or pose_session is not None
+        self.track_support = track_support
+        self.weak: dict[int, list[Observation]] = {}
+        track = track or track_support or subject_motion or pose_session is not None
         self.pose = Pose(pose_session) if pose_session is not None else None
         if subject_motion and interval_us:
             raise ValueError("Subject motion requires every frame")
@@ -111,6 +115,10 @@ class Objects:
         self.count = 0
         self.categories: set[str] = set()
 
+    def bind_shots(self, spans: list[TimeSpan]) -> None:
+        if self.tracker is not None:
+            self.tracker.shots.bind_shots(spans)
+
     def push(self, image: Image) -> None:
         prev, self.previous = self.previous, image
         start = image.span.start_us
@@ -118,7 +126,17 @@ class Objects:
             if self.tracker:
                 self.tracker.push(image, None)
             return
-        found = detect(self.session, image.rgb, self.threshold)
+        floor = min(0.1, self.threshold) if self.track_support else self.threshold
+        found = detect(self.session, image.rgb, floor)
+        if floor < self.threshold:
+            weak = [
+                describe(image.rgb, d.mask, d.category, d.box, d.score)
+                for d in found
+                if d.score < self.threshold
+            ]
+            if weak:
+                self.weak[image.index] = weak
+            found = [d for d in found if d.score >= self.threshold]
         if self.refine_masks:
             self.attempts += refine_sparse(self.session, image.rgb, found, self.threshold)
         if self.motion:
@@ -277,6 +295,8 @@ class Objects:
                 },
             )
         yield from reports
+        if self.track_support:
+            yield from support_events(self.tracker.samples, links, self.weak, LABELS)
         if self.pose:
             yield from self.pose.finish(links)
         if self.motion:

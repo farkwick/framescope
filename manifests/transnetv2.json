@@ -1,0 +1,10 @@
+{
+  "name": "transnetv2",
+  "version": "4b2cef0e",
+  "task": "shot-boundary-detection",
+  "backend": "onnx",
+  "license": "MIT",
+  "sha256": "c4d54a682bace32f25136ef83ca2c9d403e8f8193775efeb995172a0d95a8e0c",
+  "size_bytes": 31250929,
+  "url": "https://huggingface.co/edgetools/transnetv2/resolve/4b2cef0e4f246904228785e9f0a693a2363e0a6b/transnetv2.onnx"
+}

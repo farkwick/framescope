@@ -1,0 +1,9 @@
+{
+  "name": "transition-forest",
+  "version": "1",
+  "task": "shot-boundary-detection",
+  "backend": "numpy",
+  "license": "Local SBD development model; see dataset terms",
+  "sha256": "3e9044be76ded8cd6c48791ceea58fbb7681fefdd01a157ab84c7c955a723fe9",
+  "size_bytes": 556635
+}

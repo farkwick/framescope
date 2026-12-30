@@ -25,6 +25,13 @@ class Image:
     )
 
     @cached_property
+    def shot_thumbnail(self) -> np.ndarray:
+        """Shared by the neural and spatial shot processors."""
+        small = cv2.resize(self.rgb, (48, 27), interpolation=cv2.INTER_AREA)
+        small.flags.writeable = False
+        return small
+
+    @cached_property
     def thumbnail(self) -> np.ndarray:
         return (
             cv2.resize(self.rgb, (32, 18), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -58,7 +65,7 @@ class Processor(Protocol):
 
 class VideoAnalysis:
     name = "video.analysis"
-    version = "16"
+    version = "18"
 
     def __init__(
         self,
@@ -81,6 +88,16 @@ class VideoAnalysis:
 
     def _measure(self, video: VideoReader) -> Iterator[Finding]:
         readers = [factory() for factory in self.factories]
+        # Offline detectors can finalize cuts only after the last frame.
+        # Preserve output ordering even if a consumer precedes the detector.
+        sources = [r for r in readers if getattr(r, "provides_shots", False)]
+        source = sources[0] if len(sources) == 1 else None
+        spans: list[TimeSpan] = []
+        if source is not None:
+            for reader in readers:
+                bind = getattr(reader, "bind_shots", None)
+                if bind is not None:
+                    bind(spans)
         first = last = None
         low = high = None
         i = -1
@@ -121,5 +138,7 @@ class VideoAnalysis:
                 "requested_stream_index": self.stream_index,
             },
         )
+        results = list(source.finish()) if source is not None else []
+        spans.extend(f.span for f in results if f.topic == "video.shot" and f.span is not None)
         for reader in readers:
-            yield from reader.finish()
+            yield from results if reader is source else reader.finish()

@@ -187,3 +187,96 @@ def test_temporal_label_keeps_raw_score(make_video):
     assert item["label"] == "dog" and item["score"] == pytest.approx(0.622459)
     assert item["suggested_label"] == "cat" and item["class_source"] == "temporal"
     assert item["class_review"] is True
+
+
+def test_selected_shots_control_tracking_and_color_in_any_order(make_video):
+    from framescope.analyzers.video.color import Color
+    from framescope.analyzers.video.shots.external import TransNetShots
+
+    class Split:
+        def run(self, names, feed):
+            scores = np.zeros((1, 100, 1))
+            scores[0, 26, 0] = 0.98
+            return scores, np.zeros_like(scores)
+
+    # Similar frames avoid triggering the built-in detector.
+    path = make_video([80, 81, 82, 83], times=[0, 35, 90, 140])
+    rows = list(
+        VideoAnalysis(
+            Color, partial(Objects, Detector(), track=True), partial(TransNetShots, Split())
+        ).analyze(path)
+    )
+    spans = [r.span for r in rows if r.topic == "video.shot"]
+    assert len(spans) == 2 and spans[1] and spans[1].start_us == 90000
+    assert [r.span for r in rows if r.topic == "video.color"] == spans
+    assert [r.data["primary_track_id"] for r in rows if r.topic == "video.objects.frame"] == [
+        1,
+        1,
+        2,
+        2,
+    ]
+    assert [r.data["shot"] for r in rows if r.topic == "video.tracking.track"] == [1, 2]
+
+
+def test_unsampled_last_cut_stops_track_at_boundary():
+    _, reports = run([[obj(0.5)], None, None, None], brightness=[0, 0, 255, 255])
+    assert [r.data["end_reason"] for r in reports if r.topic == "video.tracking.track"] == [
+        "cut"
+    ]
+
+
+def test_support_preserves_original_observations(make_video):
+    class Weak(Detector):
+        def run(self, inputs):
+            result = super().run(inputs)
+            if self.calls == 3:
+                result["scores"][0, 0, 17] = -1
+                result["box"][0, 0, 0] = 0.53
+            return result
+
+    path = make_video([80] * 5)
+    detector = Weak()
+    rows = list(VideoAnalysis(partial(Objects, detector, track_support=True)).analyze(path))
+    baseline = list(VideoAnalysis(partial(Objects, Weak(), track=True)).analyze(path))
+    assert detector.calls == 5
+    assert [r for r in rows if r.topic != "video.tracking.support"] == baseline
+    (item,) = [r.data for r in rows if r.topic == "video.tracking.support"]
+    assert item["frame"] == 2 and item["track_id"] == 1
+    assert item["anchor_frames"] == [1, 3]
+    assert item["score"] == pytest.approx(0.26894, abs=1e-5)
+    assert item["box"] == pytest.approx([0.28, 0.25, 0.5, 0.5])
+
+
+def test_support_requires_unique_contiguous_same_shot_evidence():
+    from framescope.analyzers.video.tracking.support import support_events
+
+    cat = obj(0.5)
+    weak = obj(0.5, score=0.3)
+
+    def check(sequence, candidates, *, cut=False, step=40000):
+        tracker = Tracker()
+        for i, obs in enumerate(sequence):
+            image = Image(
+                i,
+                TimeSpan(start_us=i * step, end_us=(i + 1) * step),
+                np.full((64, 96, 3), 255 if cut and i >= 3 else 0, np.uint8),
+            )
+            tracker.push(image, obs)
+        ids, _ = tracker.finish({17: "cat"})
+        return [
+            e.data["frame"]
+            for e in support_events(tracker.samples, ids, candidates, {17: "cat"})
+        ]
+
+    seq = [[cat], [cat], [], [cat], [cat]]
+    assert check(seq, {2: [weak, weak]}) == [2]
+    assert check(seq, {2: [weak]}, cut=True) == []
+    assert check(seq, {2: [weak]}, step=320000) == []
+    assert check(seq, {2: [obj(0.5, color=1, score=0.3)]}) == []
+    assert check(seq, {2: [obj(0.5, category=18, score=0.3)]}) == []
+    assert check(seq, {2: [obj(0.45, score=0.3), obj(0.55, score=0.3)]}) == []
+    assert check([[cat, cat], [cat, cat], [], [cat, cat], [cat, cat]], {2: [weak]}) == []
+    assert check([[cat], [cat], [], None, [cat], [cat]], {2: [weak]}) == []
+    long = [[cat], [cat], [], [], [], [], [], [cat], [cat]]
+    assert check(long, {2: [weak], 4: [weak], 6: [weak]}) == [2, 6]
+    assert check([[cat], [], [cat]], {1: [weak]}) == []

@@ -55,7 +55,7 @@ uv run --extra speech framescope analyze sample.mp4 --video --speech-model ./mod
 | 主题 | 内容 |
 | --- | --- |
 | audio.timeline / audio.gap | 采样率、声道、实际样本数、时间范围与时间戳空档 |
-| audio.levels / audio.energy | 各声道合并统计的样本峰值与均方根电平，单位 dBFS。零幅度记为 null。`--details` 增加约 100 ms 分辨率的电平曲线 |
+| audio.levels / audio.energy | 保留全声道合计值，channels 另列各声道的样本峰值和均方根电平（dBFS）、首次峰值时间 peak_us、峰值因数 crest_factor_db、归一化直流偏移 dc_offset 及接近满幅的样本数。声道 index 从零开始，按解码顺序。静音声道电平、峰值时间和峰值因数为 null。这里的样本峰值不含采样点之间的真峰值估算。`--details` 增加约 100 ms 分辨率的电平曲线 |
 | audio.silence | 20 ms 窗口的 RMS 不高于 −50 dBFS，持续至少 250 ms |
 | audio.near_full_scale | 任意声道样本达到 −0.1 dBFS 的 20 ms 窗口，提示可能过载 |
 | audio.onset / audio.beat / audio.rhythm | 基于频谱变化的起音、拍点候选和局部 BPM。节拍仅定位到实际起音，周期证据不足时 BPM 为空 |
@@ -184,6 +184,7 @@ uv run --extra onnx framescope analyze sample.mp4 --masks-dir output/masks --obj
 
 ```powershell
 uv run --extra onnx framescope analyze sample.mp4 --track --device cpu
+uv run --extra onnx framescope analyze sample.mp4 --track-support --device cpu
 uv run --extra onnx framescope analyze sample.mp4 --track --objects-ms 100 --track-gap-ms 800
 ```
 
@@ -195,6 +196,11 @@ uv run --extra onnx framescope analyze sample.mp4 --track --objects-ms 100 --tra
 | video.tracking | tracks 是轨迹总数，recoveries 是跨检测缺口恢复的次数，class_bridges 是单帧类别异常时沿用轨迹的次数 |
 | video.tracking.track | 每条轨迹包含镜头序号、类别、结束原因、实测轨迹点。center 为归一化掩码质心，box_speed_norm_s 为相邻实测框中心在归一化画面中的每秒位移。match_cost 越小关联代价越低，不是概率 |
 | video.tracking.gap | 从首次漏检采样点起记录缺口。recovered 表示是否恢复。预测框与其他检测框存在明显重叠时标记 occlusion_candidate。缺口内不生成虚构坐标 |
+| video.tracking.support | 低分候选的实际 box、score、label 和 track_id。anchor_frames 是缺口两端帧号，predicted_iou 为候选与时间插值框的重叠度。插值框仅用于筛选 |
+
+可选的 `--track-support` 自动开启跟踪，SDK 对应 `Objects(session, track_support=True)`。逐帧分析时，同一轨迹同类检测至少 4 次得分达到 0.7，且缺口两端间隔不超过 600 毫秒，才检查分数在 0.1 至检测阈值之间的候选。两端须同类，候选须符合位置和外观约束，并从至少一端连续延伸。跳帧、跨镜头、多个轨迹争抢同一候选时不补。阈值不高于 0.1 时没有补充候选。
+
+补充结果单独输出，按 `frame` 和 `track_id` 合并查看。原始实例、轨迹点、缺口报告、姿态和运动分析保持原样。复用同一次模型推理，解码额外掩码和计算外观会增加开销。
 
 默认从上次实测帧结束时起最多等待 800 ms，超过时限重新编号。轨迹点状态为 new、matched 或 recovered。相似外观、急转、过密人群、漏切和误切都可能影响连续性。轨迹编号仅用于视频内的短时关联，不能作为跨视频身份凭据。
 
@@ -344,6 +350,88 @@ for stream in media.streams:
 
 ## 视频分析
 
+### 镜头检测器
+
+默认 `builtin` 保留原有行为。指定其他检测器会自动启用视频分析，结果沿用 `video.shot` 和 `video.transition`，可配合 `--events` 和 `--semantics` 使用。边界使用源 PTS。色彩汇总、目标轨迹分段和运镜统计共享所选检测器的镜头边界。运镜还会排除局部突变帧对。目标采样时钟和深度模块仍独立判断突变。SDK 在 VideoAnalysis 中只有一个声明 provides_shots 的处理器时共享分段，单独运行色彩或跟踪时使用内置检测器。
+
+| `--shot-detector` | 用途 | 要求 |
+| --- | --- | --- |
+| `builtin` | 原有轻量检测，支持淡入、淡出、渐变和硬切 | 基础环境 |
+| `adaptive` | [PySceneDetect AdaptiveDetector](https://www.scenedetect.com/docs/latest/api/detectors.html) 自适应硬切检测，采用库默认参数 | `shots` 扩展 |
+| `transnetv2` | [TransNetV2](https://github.com/soCzech/TransNetV2) 的本地 ONNX 推理，识别硬切和渐变候选 | `onnx` 或 Windows `directml` 扩展及模型 |
+| `hybrid` | 保留内置检测结果，补入与已有区间相距超过两帧的 TransNetV2 结果。可查看 `source_detector` | 与 TransNetV2 相同 |
+| `autoshot` | [AutoShot](https://github.com/wentaozhu/AutoShot) 独立检测，采用本地双输出转场分类规则 | ONNX 或 DirectML 及本地权重 |
+| `fast-hybrid` | 内置检测加时空特征随机森林，实验性 CPU 模式 | 本地 transition-forest 权重 |
+| `fusion` | 快速组合加 AutoShot，六类合成转场使用独立分类器 | 前两项的模型和依赖，以及 subtype-forest |
+| `consensus` | 面向真实剪辑的双模型边界检测，输出硬切或渐变，保留源时间戳 | AutoShot 与 TransNetV2 两个 ONNX 模型，无需森林 |
+| `cascade` | 保留 TransNetV2 的切点，按需调用 AutoShot 补充边界、修正渐变范围 | 同 consensus，延迟加载 AutoShot |
+
+在源码目录中执行以下命令安装可选依赖和权重。分析过程离线，模型未安装或校验失败时会报错。
+
+```sh
+uv sync --extra shots --extra onnx
+framescope models register manifests/transnetv2.json
+framescope models install transnetv2@4b2cef0e
+framescope models verify transnetv2@4b2cef0e
+framescope analyze input.mp4 --shot-detector adaptive
+framescope analyze input.mp4 --shot-detector hybrid --events
+```
+
+以上 `framescope` 命令需在已激活的环境内运行。Windows 使用 DirectML 时将 `--extra onnx` 换为 `--extra directml`，然后加 `--shot-dml 0`，按本机显卡编号选择设备。不指定时镜头模型走 CPU。原有 `--device` 仍用于目标与深度分析。SDK 可将 `AdaptiveShots` 或 `partial(TransNetShots, load_transnet())` 传给 `VideoAnalysis`，引入路径为 `framescope.analyzers.video.shots.external`。
+
+使用 [MIT 许可的 ONNX 导出](https://huggingface.co/edgetools/transnetv2/tree/4b2cef0e4f246904228785e9f0a693a2363e0a6b)，固定版本和 SHA-256，模型权重单独安装。每窗 100 帧，左右各保留 25 帧上下文，首尾复制补齐。两个概率头以 0.5 为阈值合并连续响应。一个响应段内至少两帧的多帧响应超过阈值时标为渐变，取首尾响应中点切分。否则以单帧响应峰值的下一帧作为硬切。该分类是 FrameScope 的本地规则，`score` 为对应响应峰值，未做置信度校准。
+
+以下五种模式需要预先准备匹配清单哈希的本地文件。安装包只含清单。[AutoShot 权重镜像](https://huggingface.co/backseollgi/AutoShot/tree/main)未明确权重再分发许可。森林在 SBD 首个分片上训练，适合对照合成效果，真实剪辑表现波动较大。新增渐变事件可附带 `subtype`、`subtype_vote`，投票占比未经概率校准，低票时返回 `unknown`。
+
+```sh
+framescope models register manifests/autoshot.json
+framescope models install autoshot@77c82ff8-onnx1 --source models/autoshot/autoshot.onnx --offline
+framescope analyze input.mp4 --shot-detector autoshot --events
+# 安装上文的 TransNetV2 与 AutoShot 后可联合推理
+framescope analyze input.mp4 --shot-detector consensus --events
+framescope analyze input.mp4 --shot-detector cascade --events
+framescope models register manifests/transition-forest.json
+framescope models install transition-forest@1 --source models/transition-v1.npz --offline
+framescope analyze input.mp4 --shot-detector fast-hybrid --events
+framescope models register manifests/subtype-forest.json
+framescope models install subtype-forest@1 --source models/subtype-v1.npz --offline
+framescope analyze input.mp4 --shot-detector fusion --events
+```
+
+`consensus` 逐帧平均两个模型的单帧与多帧响应，优先保留孤立的强硬切峰值。渐变需要至少两帧多帧响应达到 0.35，且峰值至少为 0.5。起止区间在连续弱响应上向两侧最多各延伸五帧。分段点由强响应区间决定，不随弱响应延伸而移动。低变化窗口仅跳过 AutoShot 分支。两模型同时驻留会增加资源使用，`score` 未校准。该模式不输出合成特效子类。
+
+`fusion` 保留快速组合的全部边界，候选区间与已有区间相距超过两帧才补入。AutoShot 硬切峰值至少 0.85，渐变峰值至少 0.98。查看 `source_detector` 可追溯来源。仅快速组合产生的渐变附带子类，分类器按合成效果训练，不能据此认定真实剪辑手法。
+
+融合模式逐帧运行原生和空间检测，神经网络按窗口调用。在 48×27 RGB 缩略图上比较窗口首帧和各帧，若每帧全图平均绝对变化都小于 7（8 位通道），且每帧平均通道差超过 8 的像素占比都低于 10%，就跳过该窗口的 AutoShot 推理。极暗、小范围转场可能漏掉，运动丰富的视频也可能没有加速。独立 `autoshot` 模式仍执行完整推理。
+
+`cascade` 在每个窗口先运行 TransNetV2。若多帧响应有至少两帧达到 0.10，或单帧响应位于 0.18 至 0.50 之间，再对有画面变化的窗口运行 AutoShot。原有切点不会移动或删除，补入的候选须通过邻近冲突检查。输出中的 `source_detector` 为 `transnetv2` 或 `joint`，原有渐变的 `span_refined` 表示是否修正起止范围。只有首次需要复核时才加载 AutoShot，随后在同一个工厂内复用。批处理前应确认两个模型就绪，否则可能在处理途中报错。
+
+可在 PowerShell 当前会话设置视频检测偏好。仅查询元数据或只分析音频时不会因此启用视频。显式传入 `--shot-detector` 会覆盖两项环境设置，模型缺失会报错。使用 DirectML 时才需要设置设备编号。
+
+```powershell
+$env:FRAMESCOPE_SHOT_DETECTOR = "fusion"
+$env:FRAMESCOPE_SHOT_DML = "1"
+framescope analyze input.mp4 --events
+framescope analyze input.mp4 --video --shot-detector builtin
+```
+
+Python 接口可复用模型，每次分析独立创建检测状态。
+
+```python
+from pathlib import Path
+from framescope.analyzers.video.shots import shot_factory
+from framescope.pipeline import VideoAnalysis
+
+analysis = VideoAnalysis(shot_factory("fusion"))
+for path in Path("videos").glob("*.mp4"):
+    findings = list(analysis.analyze(path))
+```
+
+### 视频测量
+
+逐帧模式下的 video.camera.transform 增加 vx_px_s、vy_px_s、rotation_deg_s 和 log_scale_s。依次表示分析图像每秒水平及垂直像素位移、每秒旋转角度和每秒对数尺度变化。图像向右、向下、顺时针为正。video.camera.pattern 以源时间间隔换算速率，阈值分别为对数尺度变化 0.20/s、旋转 8.75°/s、位移 8.75 分析像素/s。阈值仍受分辨率和纹理影响，图像变化不能单独证明物理机位运动。
+
+
 默认解码第一条非封面视频流。多流文件可用 `--video --stream-index 1` 指定容器中的流编号。各处理器共享一次 CPU 解码，按原始方向转换为 8 位 RGB，默认等比缩小至宽度不超过 640 像素。
 
 | 报告主题 | 含义 |
@@ -355,7 +443,7 @@ for stream in media.streams:
 | video.quality.risk | 风险类型、源时间区间、检测指标、实测值、阈值和影响区域 |
 | video.quality.frame | 详细模式下的逐帧测量值与局部区域数据 |
 | video.motion / video.motion.interval | 稠密光流方向分布、九宫格速度、动静区间及区间内平均速度峰值 |
-| video.camera / video.camera.patterns | 全局位移速度变化、画面变换模式计数、抖动候选 |
+| video.camera / video.camera.patterns | 全局位移速度变化、画面变换模式计数、抖动候选。measured_pairs 为成功估计的帧对数，eligible_pairs 排除切点和局部突变，fit_fraction 为两者比值，无可用帧对时为 null |
 | video.color / video.color.relationship | 按镜头统计的主辅色、颜色分布熵、色彩对比、相邻帧变化、冷暖与配色候选 |
 | video.lighting / video.lighting.key | 暗部、中间调、亮部占比、近黑近白比例、灰度分位间距、九宫格明暗分布及高低调候选 |
 | video.lighting.flicker | 连续反复变亮和变暗的候选区间 |
@@ -403,7 +491,7 @@ results = list(VideoAnalysis(partial(Saliency, per_frame=True, on_maps=inspect))
 
 - 运动使用 Farnebäck 稠密光流。每个区间从前帧 PTS 延伸到后帧 PTS，跳过疑似画面突变。速度单位为分析分辨率下的像素每秒，速度变化率取相邻区间的平均速率差除以中点时间差。八方向占比从向右开始顺时针排列，以全画面为分母。九宫格从左上起按行排列。
 - 全局几何使用 LK 稀疏跟踪与 RANSAC 相似变换。位移以画面中心为基准，右、下为正，旋转以顺时针为正。compensated_error 为全局配准后重叠区域的灰度平均绝对差除以 255。特征不足时标记 unknown。抖动依据平移速度变化估计，快速变向也可能触发。画面变换无法唯一确定摄影机的物理运动。
-- 色彩在 64×36 缩略图上分为 12 个色相区及 3 个中性色区。主色按显示时长加权，rgb_contrast 为各色区平均 RGB 的加权均方根离差。相邻帧颜色占比的总变差距离越小，色彩分布越稳定。冷暖倾向不代表实际色温。
+- 色彩优先使用解码后的原尺寸 RGB。小于等于 16,384 像素的画面全量统计，大画面在最多 12,288 个网格内各取一个固定位置的像素，避免缩图将细小的互补色混成灰色。按 12 个色相区和 3 个中性色区统计，chromatic_fraction 与 neutral_fraction 提供两类面积占比。主色按显示时长加权，rgb_contrast 为各色区平均 RGB 的加权均方根离差。相邻帧颜色占比的总变差距离越小，色彩分布越稳定。冷暖倾向不代表实际色温。
 - 光影按 8 位灰度 0–63、64–191、192–255 分区，近黑与近白分别为 0–4 和 251–255。闪烁候选要求相邻亮度差至少为全量程的 4%，连续反向至少三次，并排除疑似切镜。指标描述已解码的画面信号，不能据此还原现场照度或传感器动态范围。
 
 亮度取 OpenCV 灰度均值，对比度取帧内灰度标准差，饱和度取 HSV 的 S 均值，均除以 255。直方图按总像素数归一化，色相统计排除低饱和及极暗像素。除压缩损伤和重复帧原分辨率复核外，画质指标针对分析分辨率，重复帧从第二张相同画面开始计。结果仅供复核，不适合直接判废或做 HDR 亮度测量。
