@@ -1,0 +1,4 @@
+interface:
+  display_name: "素材视觉重构"
+  short_description: "按处理对象查找与组合九类素材视觉重构手段，了解用途与限制"
+  default_prompt: "用 $footage-reconstruction 根据我的改造意图，选择和组合合适的处理手段。"
