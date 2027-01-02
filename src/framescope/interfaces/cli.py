@@ -440,6 +440,53 @@ def analyze(
     _output(report)
 
 
+@app.command()
+def target(
+    source: Path,
+    query: str = typer.Option("", "--query", help="Describe one target in natural language."),
+    box: tuple[float, float, float, float] | None = typer.Option(
+        None, "--box", help="Initial normalized LEFT TOP RIGHT BOTTOM."
+    ),
+    start_frame: int = typer.Option(0, min=0),
+    retry_ms: int = typer.Option(500, min=0),
+    mask_dir: Annotated[
+        Path | None, typer.Option(help="New directory for binary PNG masks.")
+    ] = None,
+    objects: bool = typer.Option(False, "--objects", help="Use RF-DETR masks and proposals."),
+    refine_masks: bool = typer.Option(
+        False, "--refine-masks", help="Recheck sparse masks on a crop."
+    ),
+    vision_model: str = typer.Option("qwen3-vl:2b"),
+    ollama_port: int = typer.Option(11434, min=1, max=65535),
+):
+    """Locate, segment and follow one target. Text enables re-identification after cuts."""
+    from framescope.analyzers.video.targets import Target
+    from framescope.analyzers.video.targets.ground import Grounder
+
+    try:
+        _validate_output_dirs({"mask-dir": mask_dir})
+        locate = (
+            Grounder(vision_model, f"http://127.0.0.1:{ollama_port}") if query.strip() else None
+        )
+        with ExitStack() as stack:
+            from framescope.analyzers.video.objects import MODEL_KEY
+
+            analysis = Target(
+                query=query,
+                locate=locate,
+                box=box,
+                start_frame=start_frame,
+                retry_ms=retry_ms,
+                directory=mask_dir,
+                detector=stack.enter_context(Runtime().open(MODEL_KEY)) if objects else None,
+                refine_masks=refine_masks,
+            )
+            _output(Engine([analysis]).analyze(source))
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
 @app.command("events")
 def fuse_events(
     source: Path,
