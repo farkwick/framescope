@@ -16,6 +16,21 @@ framescope review report.json --output review.html --media input.mp4
 
 不加选项只探测媒体信息。`--video` 启用基础画质、色彩、运动与运镜测量，`--details` 可增加逐帧结果。单独使用 `--semantics`、`--track` 或 `--depth` 不会附带这组测量。新输出目录和查验页不得覆盖已有路径。查验页的可选视频须在同一目录且浏览器支持其编码。
 
+## 向画面提问
+
+本地 Ollama 默认端口为 11434。`ask`、`locate`、`target` 默认使用 `qwen3-vl:2b`，支持 `--vision-model` 和 `--ollama-port`。以下命令只读取画面。
+
+```powershell
+framescope ask input.mp4 "画面中的人物在做什么？"
+framescope ask input.mp4 "手中物体是什么颜色？" --frame 120
+framescope ask input.mp4 "人物举起右手" --find --first --window-ms 300
+framescope locate input.mp4 "最右边的人手上的物体" --frame 120 --refine-location
+```
+
+`ask` 默认按镜头分窗，每窗约 4 秒，抽取首、中、尾最多三帧，返回分窗证据及汇总。单帧查询使用从 0 起算的帧号，也可直接输入图片。`--find` 默认每窗约 1 秒，读取 `video.query.window` 中状态为 `match` 的候选区间和证据帧。时间为源时间轴微秒，区间左闭右开。`--first` 在第一处匹配后停止推理。短动作可能漏检，缩短窗口会增加调用次数。未命中仅代表采样时未发现。
+
+`locate` 返回归一化的左、上、右、下坐标。`--refine-location` 将原图局部与全景一同复查，最多处理四个候选。复查失败或不确定时保留初框，使用前检查 `checks`，其中 IoU 只衡量两次框的一致程度。该选项也可用于 `target --query`，有歧义的初始框需重新指定。
+
 ## 指定目标
 
 ```powershell

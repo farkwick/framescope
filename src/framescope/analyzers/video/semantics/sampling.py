@@ -24,6 +24,8 @@ def windows(
     peaks: dict[int, float],
     limit_us: int,
     targets: dict[int, str] | None = None,
+    *,
+    max_side: int = 448,
 ) -> Iterator[tuple[int, list[Sample]]]:
     shot = 0
     start = None
@@ -46,7 +48,7 @@ def windows(
             if sample.index in result:
                 continue
             f = kept[k].frame
-            scale = min(1, 448 / max(f.width, f.height))
+            scale = min(1, max_side / max(f.width, f.height))
             rgb = f.reformat(
                 width=max(1, round(f.width * scale)),
                 height=max(1, round(f.height * scale)),

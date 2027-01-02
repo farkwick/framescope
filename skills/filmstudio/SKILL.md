@@ -10,6 +10,8 @@ description: 本地影视制作工具集。使用已有素材创作剪辑时，�
 ### FrameScope — 多媒体分析
 
 - 使用 `scripts/run.py --version` 核对本机 FrameScope 版本。每次选择新的输出路径。
+- 画面问答用 `scripts/run.py INPUT.mp4 REPORT.json --ask "问题"`。查找事件追加 `--find`，快速动作可用 `--window-ms 300`。时间窗代表候选范围，按报告中的帧号复查。
+- 指定帧定位用 `scripts/run.py INPUT.mp4 BOX.json --locate "目标描述" --frame 120 --refine-location`。查看候选与复查状态后，可用 `scripts/run.py INPUT.mp4 TRACK.json --target --query "目标描述" --start-frame 120 --objects` 跟踪。上述模式开关放在输出路径后第一位。
 - `scripts/run.py INPUT.mp4 REPORT.json --events` 按源时间建立镜头索引。需要基础画质、色彩、画面运动与运镜数据时加 `--video`。
 - 画面语义使用 `--semantics`，启动器调用本地 Ollama。如果缺少默认 4B 且本机有 2B，使用 Qwen3-VL 2B。语音转录使用 `--speech`，基础电平与静音使用 `--audio`。
 - 按需使用 `--track`、`--action`、`--pose`、`--depth`。在项目目录可直接使用 `.venv/Scripts/framescope.exe target INPUT.mp4 --query "指定目标" --objects --mask-dir MASKS`，文本定位需要本地 Ollama 服务。跨镜头候选关联需加 `--link-shots`。

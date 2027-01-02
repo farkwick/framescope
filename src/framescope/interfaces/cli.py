@@ -9,7 +9,7 @@ from typing import Annotated, cast
 import typer
 
 from framescope.analyzers.metadata import MediaProbe
-from framescope.core import Analyzer, Engine, Report
+from framescope.core import Analysis, Analyzer, Engine, Finding, Report
 from framescope.infrastructure.models import Device, Runtime
 
 from .models import app as models_app
@@ -342,6 +342,92 @@ def analyze(
 
 
 @app.command()
+def ask(
+    source: Path,
+    question: str,
+    find: bool = typer.Option(
+        False, "--find", help="Find candidate time windows for an event or object."
+    ),
+    first: bool = typer.Option(False, "--first", help="Stop at the first matching window."),
+    frame: int | None = typer.Option(None, min=0, help="Inspect one zero-based frame."),
+    window_ms: int | None = typer.Option(
+        None, min=1, help="Sampling window (ask 4000 ms, find 1000 ms)."
+    ),
+    vision_model: str = typer.Option("qwen3-vl:2b"),
+    ollama_port: int = typer.Option(11434, min=1, max=65535),
+):
+    """Ask a visual question about a local video or still image."""
+    from framescope.analyzers.video.semantics.query import VisualQuery
+
+    try:
+        query = VisualQuery(
+            Runtime().vision(vision_model, port=ollama_port),
+            question,
+            find=find,
+            first=first,
+            frame=frame,
+            window_ms=window_ms,
+        )
+        _output(Engine([query]).analyze(source))
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
+def locate(
+    source: Path,
+    query: str,
+    frame: int = typer.Option(0, min=0),
+    refine_location: bool = typer.Option(
+        False, "--refine-location", help="Recheck candidates in source crops."
+    ),
+    vision_model: str = typer.Option("qwen3-vl:2b"),
+    ollama_port: int = typer.Option(11434, min=1, max=65535),
+):
+    """Find all matching normalized boxes on one frame without starting a track."""
+    import numpy as np
+
+    from framescope.analyzers.video.semantics.query import frame_at
+    from framescope.analyzers.video.targets.ground import Grounder
+
+    try:
+        item = frame_at(source, frame)
+        ground = Grounder(
+            vision_model, f"http://127.0.0.1:{ollama_port}", refine=refine_location
+        )
+        boxes, checks = ground.locate_with_evidence(
+            np.asarray(item.frame.to_ndarray(format="rgb24"), dtype=np.uint8), query
+        )
+        result = Finding(
+            topic="video.location",
+            kind="inference",
+            span=item.span,
+            data={
+                "model": vision_model,
+                "query": query,
+                "frame": frame,
+                "width": item.frame.width,
+                "height": item.frame.height,
+                "boxes_xyxy": [list(b) for b in boxes],
+                "checks": [*checks],
+                "coordinate_space": "normalized_decoded_rgb",
+            },
+        )
+        _output(
+            Report(
+                source=source.name,
+                analyses=(
+                    Analysis(analyzer="video.location", version="1", findings=(result,)),
+                ),
+            )
+        )
+    except (OSError, ValueError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command()
 def target(
     source: Path,
     query: str = typer.Option("", "--query", help="Describe one target in natural language."),
@@ -353,6 +439,9 @@ def target(
         False, "--link-shots", help="Attempt appearance matching across cuts."
     ),
     retry_ms: int = typer.Option(500, min=0),
+    refine_location: bool = typer.Option(
+        False, "--refine-location", help="Recheck text matches on crops."
+    ),
     mask_dir: Annotated[
         Path | None, typer.Option(help="New directory for binary PNG masks.")
     ] = None,
@@ -369,8 +458,12 @@ def target(
 
     try:
         _validate_output_dirs({"mask-dir": mask_dir})
+        if refine_location and not query.strip():
+            raise ValueError("--refine-location requires --query")
         locate = (
-            Grounder(vision_model, f"http://127.0.0.1:{ollama_port}") if query.strip() else None
+            Grounder(vision_model, f"http://127.0.0.1:{ollama_port}", refine=refine_location)
+            if query.strip()
+            else None
         )
         with ExitStack() as stack:
             from framescope.analyzers.video.objects import MODEL_KEY

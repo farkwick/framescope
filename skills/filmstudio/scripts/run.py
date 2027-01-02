@@ -68,6 +68,8 @@ def run():
         print(out)
         return
     mode = "events" if src.suffix.lower() == ".json" else "analyze"
+    if flags and flags[0] in ("--ask", "--locate", "--target"):
+        mode = flags.pop(0)[2:]
     if "--speech" in flags:
         i = flags.index("--speech")
         speech = tools / "models/whisper/small"
@@ -77,14 +79,15 @@ def run():
             if ref.is_file():
                 speech = cache / "snapshots" / ref.read_text().strip()
         flags[i : i + 1] = ["--speech-model", str(speech)]
-    for option in ("--masks-dir", "--depth-dir", "--speech-model"):
+    for option in ("--masks-dir", "--mask-dir", "--depth-dir", "--speech-model"):
         if option in flags and flags.index(option) + 1 < len(flags):
             i = flags.index(option) + 1
             flags[i] = str(Path(flags[i]).resolve())
     binary = root / ".venv/Scripts/framescope.exe"
     server = None
     try:
-        if "--semantics" in flags and "--ollama-port" not in flags:
+        uses_vision = mode in ("ask", "locate") or "--semantics" in flags or "--query" in flags
+        if uses_vision and not any(f.split("=", 1)[0] == "--ollama-port" for f in flags):
             server, port = serve()
             client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
             for _ in range(100):
@@ -94,12 +97,14 @@ def run():
                     with client.open(f"http://127.0.0.1:{port}/api/tags", timeout=1) as r:
                         models = [m["name"] for m in json.load(r)["models"]]
                         print("Local models:", models)
-                        if (
-                            "qwen3-vl:4b" not in models
-                            and "qwen3-vl:2b" in models
-                            and not any(f.split("=", 1)[0] == "--vision-model" for f in flags)
-                        ):
-                            flags.extend(["--vision-model", "qwen3-vl:2b"])
+                        if not any(f.split("=", 1)[0] == "--vision-model" for f in flags):
+                            choices = ["qwen3-vl:4b", "qwen3-vl:2b"]
+                            if mode != "analyze":
+                                choices.reverse()
+                            for name in choices:
+                                if name in models:
+                                    flags.extend(["--vision-model", name])
+                                    break
                     break
                 except OSError:
                     time.sleep(0.2)

@@ -16,6 +16,7 @@ from framescope.media import VideoReader
 from framescope.media.timeline import timeline
 from framescope.pipeline import VideoAnalysis
 
+from .ground import Grounder
 from .match import Appearance, associate, describe
 from .recovery import Anchor
 from .segment import segment
@@ -148,22 +149,35 @@ class Target:
                     data["local_recovery"] = True
             if mask is None and now >= retry_at:
                 seed = self.box if index == self.start else None
+                checks: list[dict[str, JsonValue]] = []
                 if seed is not None:
                     boxes = [seed]
+                elif self.query and isinstance(self.locate, Grounder) and self.locate.refine:
+                    boxes, checks = self.locate.locate_with_evidence(rgb, self.query)
+                    data["location_checks"] = [*checks]
                 elif self.query and self.locate is not None:
                     boxes = self.locate(rgb, self.query)
                 else:
                     boxes = [bounds(obj.mask) for obj in objects] if reference else []
                 retry_at = now + self.retry_us
                 data["candidates_xyxy"] = [[*b] for b in boxes]
-                if reference is None and len(boxes) > 1:
+                if reference is None and (
+                    len(boxes) > 1 or any(c["status"] == "ambiguous" for c in checks)
+                ):
                     data["state"] = "ambiguous"
+                elif checks and all(c["status"] in ("failed", "unconfirmed") for c in checks):
+                    data["state"] = "unconfirmed"
                 elif boxes:
                     masks = []
                     for b in boxes:
                         matched = aligned(b, objects)
                         masks.append(segment(rgb, b) if matched is None else matched)
-                    valid = [i for i, m in enumerate(masks) if m.any()]
+                    valid = [
+                        i
+                        for i, m in enumerate(masks)
+                        if m.any()
+                        and (not checks or checks[i]["status"] in ("refined", "skipped"))
+                    ]
                     if not valid:
                         data["state"] = "segmentation_failed"
                     else:
