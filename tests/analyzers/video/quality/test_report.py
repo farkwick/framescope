@@ -9,16 +9,6 @@ from framescope.analyzers.video.quality import Quality, QualityThresholds
 from framescope.pipeline import VideoAnalysis
 
 
-def test_native_lattice(make_video):
-    pattern = ((np.arange(96) // 8) % 2 * 24 + 100).astype(np.uint8)
-    pixels = np.tile(pattern[None, :, None], (64, 1, 3))
-    path = make_video([pixels])
-    for width in (48, 96):
-        results = list(VideoAnalysis(Quality, max_width=width).analyze(path))
-        risk = next(f for f in results if f.data.get("type") == "blockiness")
-        assert risk.data["value"] == 24 and risk.data["metric"] == "block_excess"
-
-
 def test_local_evidence(make_video):
     a = np.full((64, 96, 3), 100, np.uint8)
     a[:22, :32] = 255
@@ -60,4 +50,4 @@ def test_invalid_thresholds():
     with pytest.raises(ValueError):
         QualityThresholds(freeze_us=0)
     with pytest.raises(ValueError):
-        QualityThresholds(block_excess=float("nan"))
+        QualityThresholds(noise_sigma=float("nan"))

@@ -17,9 +17,7 @@ dependencies = [
 framescope = "framescope.interfaces.cli:app"
 
 [project.optional-dependencies]
-shots = ["scenedetect-headless>=0.7.4,<0.8"]
 directml = ["onnxruntime-directml>=1.24,<2; sys_platform == 'win32'"]
-speakers = ["sherpa-onnx>=1.12,<3"]
 speech = ["faster-whisper>=1.2.1,<2"]
 onnx = [
     "onnxruntime>=1.20,<2",
@@ -34,9 +32,6 @@ requires = ["hatchling>=1.26"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel.force-include]
-"manifests/transition-forest.json" = "framescope/analyzers/video/shots/transition-forest.json"
-"manifests/subtype-forest.json" = "framescope/analyzers/video/shots/subtype-forest.json"
-"manifests/autoshot.json" = "framescope/analyzers/video/shots/autoshot.json"
 "manifests/transnetv2.json" = "framescope/analyzers/video/shots/manifest.json"
 "manifests/rtmpose-m.json" = "framescope/analyzers/video/pose/manifest.json"
 "manifests/rf-detr-seg-nano.json" = "framescope/analyzers/video/objects/manifest.json"

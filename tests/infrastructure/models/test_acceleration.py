@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from framescope.infrastructure.models.acceleration import automatic_session, prefer_cuda
+from framescope.infrastructure.models.acceleration import automatic_session
 from framescope.infrastructure.models.providers.whisper import FasterWhisper
 from framescope.infrastructure.models.speech import Segment
 
@@ -26,19 +26,6 @@ def test_auto_provider(available, fail):
     result = automatic_session(ort, "test.onnx", None)
     assert calls[0] == ([cuda, cpu] if available else [cpu])
     assert result.get_providers()[0] == (cuda if available and not fail else cpu)
-
-
-def test_torch_load_fallback():
-    calls = []
-
-    def move(device):
-        calls.append(device)
-        if device == "cuda":
-            raise RuntimeError("GPU unavailable")
-
-    torch = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
-    assert prefer_cuda(torch, SimpleNamespace(to=move)) == "cpu"
-    assert calls == ["cuda", "cpu"]
 
 
 @pytest.mark.parametrize("emitted", [True, False])

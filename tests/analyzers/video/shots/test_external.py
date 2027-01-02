@@ -7,10 +7,7 @@ import pytest
 from typer.testing import CliRunner
 
 from framescope.analyzers.video.shots.external import (
-    AdaptiveShots,
-    HybridShots,
     TransNetShots,
-    additions,
     load_transnet,
 )
 from framescope.core import TimeSpan
@@ -67,30 +64,13 @@ def test_ramp_across_windows(make_video):
     assert transitions[0].data["boundary_us"] == 50 * 40000
 
 
-def test_hybrid_merge(make_video):
-    assert list(
-        additions([(10, 12), (32, 40)], [(9, 9), (14, 14), (15, 29), (30, 32), (43, 43)])
-    ) == [2, 4]
-    factory = partial(HybridShots, Dummy(cuts=[10, 19]))
-    rows = list(VideoAnalysis(factory).analyze(make_video([0] * 10 + [200] * 20)))
-    cuts = [r.data for r in rows if r.topic == "video.transition"]
-    assert [c["source_detector"] for c in cuts] == ["builtin", "transnetv2"]
-    assert [c["boundary_us"] for c in cuts] == [400000, 800000]
-
-
-def test_adaptive(make_video):
-    pytest.importorskip("scenedetect")
-    path = make_video([0] * 25 + [255] * 20)
-    rows = list(VideoAnalysis(AdaptiveShots).analyze(path))
-    assert [r.data["boundary_us"] for r in rows if r.topic == "video.transition"] == [1000000]
-
-
-def test_cli_hybrid(make_video, monkeypatch):
+def test_cli_transnet(make_video, monkeypatch):
     monkeypatch.setattr(
         "framescope.analyzers.video.shots.external.load_transnet", lambda **kw: Dummy(cuts=[2])
     )
     result = CliRunner().invoke(
-        app, ["analyze", str(make_video([120] * 7)), "--shot-detector", "hybrid", "--events"]
+        app,
+        ["analyze", str(make_video([120] * 7)), "--shot-detector", "transnetv2", "--events"],
     )
     assert result.exit_code == 0, result.output
     analyses = json.loads(result.output)["analyses"]
@@ -124,16 +104,16 @@ def test_sdk_factory_reuses_weights_not_state(monkeypatch):
         return Dummy()
 
     monkeypatch.setattr("framescope.analyzers.video.shots.external.load_transnet", load)
-    factory = shot_factory("hybrid", dml=2)
+    factory = shot_factory("transnetv2", dml=2)
     first, second = factory(), factory()
     assert first is not second and calls == [{"dml": 2}]
     with pytest.raises(ValueError, match="nonnegative"):
-        shot_factory("fusion", dml=-1)
+        shot_factory("transnetv2", dml=-1)
 
 
 def test_video_preference_does_not_enable_decode(make_video, monkeypatch):
     path = str(make_video([100] * 8))
-    monkeypatch.setenv("FRAMESCOPE_SHOT_DETECTOR", "hybrid")
+    monkeypatch.setenv("FRAMESCOPE_SHOT_DETECTOR", "transnetv2")
     monkeypatch.setenv("FRAMESCOPE_SHOT_DML", "1")
     calls = []
 

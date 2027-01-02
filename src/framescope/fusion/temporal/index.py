@@ -42,59 +42,30 @@ class Series:
                 yield row
 
 
-AUDIO_CONTEXT = (
-    "audio.semantic.source",
-    "audio.semantic.event",
-    "audio.semantic.music_affect",
-    "audio.semantic.vocal_delivery",
-    "audio.semantic.instrument",
-    "audio.semantic.genre",
-    "audio.structure.section",
-    "audio.dialogue.turn",
-)
-
 REVIEW_TOPICS = (
     "video.color",
-    "video.signal.sample",
     "video.quality.risk",
-    "video.lighting.flicker",
-    "video.camera_motion.segment",
-    "video.camera_motion.stability",
-    "video.camera_motion.subject",
-    "audio.dialogue.balance",
-    "audio.impulse",
-    "audio.dropout",
-    "audio.high_tone",
+    "video.motion.interval",
+    "video.tracking.track",
+    "video.tracking.gap",
+    "video.action.interval",
+    "video.semantics.frame",
+    "video.semantics.window",
+    "video.semantics.detail",
+    "video.semantics.review",
     "audio.gap",
     "audio.silence",
-    "audio.clipping.longest",
     "audio.speech.segment",
 )
 
 TOPICS = {
     *REVIEW_TOPICS,
-    *AUDIO_CONTEXT,
     "video.shot",
-    "video.tracking.track",
-    "video.tracking.gap",
-    "video.motion.interval",
-    "video.action.interval",
     "video.action.phase",
     "video.action.moment",
-    "video.shot_scale.frame",
-    "video.camera_motion.step",
-    "video.semantics.frame",
-    "video.semantics.window",
-    "video.semantics.detail",
-    "video.semantics.review",
-    "audio.speech.segment",
     "audio.speech.word",
-    "audio.onset",
-    "audio.beat",
     "audio.timeline",
     "video.timeline",
-    "audio.gap",
-    "audio.silence",
 }
 
 

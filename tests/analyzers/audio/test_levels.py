@@ -71,25 +71,3 @@ def test_per_channel_metrics_are_sample_weighted_with_source_pts():
     assert b["peak_us"] == 9000 and b["near_full_scale_samples"] == 1
     assert b["crest_factor_db"] == 6.021 and b["rms_dbfs"] == -6.021
     assert c["peak_us"] is c["peak_dbfs"] is c["crest_factor_db"] is None
-
-
-def test_clip_runs_preserve_channel_polarity_and_gaps():
-    from framescope.media.audio import Block
-
-    levels = Levels(False)
-
-    def feed(start, values):
-        data = np.array([values, [0] * len(values)], np.float32)
-        return list(levels.push(Block(start, 1000, 0, data)))
-
-    feed(-2000, [0, 1, 1])
-    feed(1000, [1, 1])
-    feed(3000, [1, -1, -1, -1, 1, -1, 1, 1])
-    feed(12000, [1, 1, 0])
-    items = list(levels.finish())
-    (longest,) = [e for e in items if e.topic == "audio.clipping.longest"]
-    assert longest.span and (longest.span.start_us, longest.span.end_us) == (-1000, 4000)
-    assert longest.data == {"channel": 0, "samples": 5, "runs": 2}
-    channels = items[-1].data["channels"]
-    assert isinstance(channels, list) and isinstance(channels[0], dict)
-    assert channels[0]["clip_candidate_samples"] == 8

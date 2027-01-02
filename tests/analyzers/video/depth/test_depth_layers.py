@@ -19,7 +19,6 @@ def test_fusion():
     frame = Image(0, TimeSpan(start_us=0, end_us=1), rgb)
     data, labels, edges = layers(
         frame,
-        None,
         np.repeat(np.arange(3, dtype=np.float32)[None, :] / 2, 30, axis=1).repeat(60, axis=0),
     )
     assert data["occupied_bands"] == 3
@@ -28,9 +27,7 @@ def test_fusion():
     stats = data["bands"]
     assert isinstance(stats, dict)
     assert all(
-        isinstance(r, dict)
-        and r["area_fraction"] == pytest.approx(1 / 3)
-        and r["motion_response"] is None
+        isinstance(r, dict) and r["area_fraction"] == pytest.approx(1 / 3)
         for r in stats.values()
     )
 

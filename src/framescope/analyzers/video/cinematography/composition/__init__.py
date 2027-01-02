@@ -1,1 +1,0 @@
-"""Frame and track composition."""

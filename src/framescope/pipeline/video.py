@@ -26,7 +26,7 @@ class Image:
 
     @cached_property
     def shot_thumbnail(self) -> np.ndarray:
-        """Shared by the neural and spatial shot processors."""
+        """RGB input for TransNetV2."""
         small = cv2.resize(self.rgb, (48, 27), interpolation=cv2.INTER_AREA)
         small.flags.writeable = False
         return small
@@ -65,7 +65,7 @@ class Processor(Protocol):
 
 class VideoAnalysis:
     name = "video.analysis"
-    version = "20"
+    version = "21"
 
     def __init__(
         self,

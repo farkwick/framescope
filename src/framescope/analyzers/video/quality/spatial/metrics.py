@@ -35,6 +35,7 @@ def measure(image: Image) -> tuple[dict[str, float], list[dict[str, float]]]:
     mid = (spread <= 65) & (gray >= 32) & (gray <= 223)
     neutral = cv2.mean(image.rgb, mask=mid.astype(np.uint8))[:3]
     metrics = {
+        "luma": image.mean_luma,
         "laplacian_variance": float(lap.var()),
         "tenengrad": float(energy.mean()),
         "coarse_tenengrad": float((cx * cx + cy * cy).mean()),

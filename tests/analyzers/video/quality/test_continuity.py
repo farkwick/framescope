@@ -5,12 +5,10 @@ from framescope.core import TimeSpan
 from framescope.pipeline import Image, VideoAnalysis
 
 
-def test_freeze_and_flash(make_video):
+def test_freeze(make_video):
     events = list(VideoAnalysis(Continuity).analyze(make_video([90] * 14 + [180])))[1:]
     assert len(events) == 1 and events[0].data["type"] == "freeze"
     assert events[0].span and events[0].span.end_us == 560000
-    events = list(VideoAnalysis(Continuity).analyze(make_video([90, 115] * 3)))[1:]
-    assert len(events) == 1 and events[0].data["type"] == "flicker"
 
 
 def test_interval(make_video):

@@ -77,7 +77,7 @@ class Depth:
             self.last_grid = None
         else:
             self.valid += 1
-            spatial, labels, edges = layers(image, prev, depth.relative)
+            spatial, labels, edges = layers(image, depth.relative)
             data.update(spatial)
             grid = cv2.resize(depth.relative, (32, 18), interpolation=cv2.INTER_AREA)
             if not cut and self.last_grid is not None:

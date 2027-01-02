@@ -7,7 +7,7 @@ from math import atan2, cos, hypot, pi, radians, sin
 import cv2
 import numpy as np
 
-from framescope.analyzers.video.camera.geometry import Transform, estimate, shared_estimate
+from framescope.analyzers.video.camera.geometry import Transform, estimate
 from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
@@ -117,8 +117,7 @@ def measure(
 
 
 class SubjectMotion:
-    def __init__(self, *, include_empty: bool = False):
-        self.include_empty = include_empty
+    def __init__(self):
         self.mask: np.ndarray | None = None
         self.pairs: list[tuple[int, TimeSpan, tuple[int, int], Transform | None]] = []
         self.steps: dict[int, list[Step]] = {}
@@ -131,12 +130,6 @@ class SubjectMotion:
             and self.mask is not None
         ):
             fit = estimate(previous.gray, image.gray, self.mask)
-        elif (
-            self.include_empty
-            and previous is not None
-            and not image.discontinuous_from(previous)
-        ):
-            fit = shared_estimate(previous, image)
         h, w = image.rgb.shape[:2]
         self.pairs.append((image.index, image.span, (w, h), fit))
         mask = np.full((h, w), 255, np.uint8)

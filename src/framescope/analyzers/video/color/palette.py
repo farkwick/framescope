@@ -133,25 +133,3 @@ class Color:
             )
             previous_shot = weights
             yield Finding(topic="video.color", kind="observation", span=span, data=metrics)
-            gap = metrics["hue_separation_deg"]
-            balance = metrics["warm_balance"]
-            assert isinstance(balance, float)
-            yield Finding(
-                topic="video.color.relationship",
-                kind="inference",
-                span=span,
-                data={
-                    "temperature": "warm"
-                    if balance > 0.15
-                    else "cool"
-                    if balance < -0.15
-                    else "neutral",
-                    "relationship": None
-                    if gap is None
-                    else "complementary"
-                    if gap == 180
-                    else "analogous"
-                    if gap == 30
-                    else "contrasting",
-                },
-            )

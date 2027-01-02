@@ -42,17 +42,6 @@ def automatic_session(ort: Any, path: str, options: Any) -> Any:
     return ort.InferenceSession(path, options, providers=[cpu])
 
 
-def prefer_cuda(torch: Any, model: Any) -> str:
-    if torch.cuda.is_available():
-        try:
-            model.to("cuda")
-            return "cuda"
-        except RuntimeError as exc:
-            log.warning("CUDA model load failed, using CPU: %s", exc)
-            model.to("cpu")
-    return "cpu"
-
-
 def run_onnx(session: Any, outputs: list[str], inputs: dict, *, auto: bool = True) -> Any:
     """A CUDA session can still fail when cuDNN runs its first kernel."""
     try:

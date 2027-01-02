@@ -12,75 +12,29 @@ video{display:block;width:100%;aspect-ratio:16/9;background:#080a0e;border-radiu
 #stats{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px}#stats div{flex:auto;border-left:2px solid #507e8d;padding-left:12px}#stats span{display:block;font:21px/1.6 ui-monospace,monospace}
 h2{margin:0;font-size:17px}#palette{height:17px;display:flex;overflow:hidden;border-radius:4px;margin:12px 0}
 #list{height:clamp(290px,28vw,380px);overflow:auto;margin-top:12px}#list button{width:100%;background:transparent;display:flex;align-items:center;text-align:left;border:0;border-bottom:1px solid #303740;border-radius:0;gap:14px}
-time{font:13px monospace;color:#82ddcd}#list small{margin-left:auto}#scopes{display:grid;grid-template-columns:1fr 1.5fr 1fr;gap:14px;margin:16px 0}canvas{display:block;width:100%;height:180px;margin-top:12px;background:#0e1319}
-pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bfced9;max-height:260px;overflow:auto}#note{padding-top:8px;color:#a5b6c6}
-@media(max-width:820px){.grid,#scopes{grid-template-columns:1fr}header{flex-wrap:wrap}#list{height:260px}#name{max-width:95%;overflow-wrap:anywhere}}
-#studio{margin-top:16px}#studio[hidden]{display:none}
-#curve{display:flex;align-items:end;gap:4px;height:78px;overflow:auto;margin:12px 0}
-#curve button{flex:1;min-width:32px;border:0;border-radius:4px 4px 0 0;padding:0;background:#38505f}
-#curve .active{background:#77e2c5;color:#112b33}
-#notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;margin-top:12px}
-#notes button{text-align:left;background:#131a21;overflow-wrap:anywhere;white-space:pre-line;padding:12px}
-#notes b{display:block;margin-bottom:5px}#notes small{display:block;margin-top:8px}
+time{font:13px monospace;color:#82ddcd}#list small{margin-left:auto;max-width:55%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}pre{white-space:pre-wrap;overflow-wrap:anywhere;color:#bfced9;max-height:260px;overflow:auto}#note{padding-top:8px;color:#a5b6c6}
+@media(max-width:820px){.grid{grid-template-columns:1fr}header{flex-wrap:wrap}#list{height:260px}#name{max-width:95%;overflow-wrap:anywhere}}
 </style>
 <main>
 <header><strong><b>◫</b> FrameScope　镜头查验</strong><span id="name"></span><label>选择本地视频<input id="file" type="file" accept="video/*" hidden></label></header>
 <div id="stats"></div>
 <div class="grid"><article><video controls playsinline preload="auto" id="player"></video><div class="tabs" id="tabs"></div><div id="note"></div></article>
 <article><div class="line"><h2 id="shot"></h2><small id="duration"></small></div><div id="palette"></div><div id="list"></div></article></div>
-<article id="studio" hidden><div class="line"><h2>镜头解读与制作参考</h2><small id="tempo"></small></div>
-<div id="curve"></div><small>柱高表示相对活动强度，缺少证据时标记为 —。点击柱子切换镜头，点击卡片在下方查看依据。模型候选需人工复核。</small>
-<div id="notes"></div></article>
-<div id="scopes"><article>亮度波形 <small>　Y′</small><canvas id="wave"></canvas></article><article>RGB 分量 <small>　R　G　B</small><canvas id="rgb"></canvas></article><article>矢量示波 <small>　Cb / Cr</small><canvas id="vec"></canvas></article></div>
-<article><h2>测量证据</h2><small>选择右侧记录可定位画面。示波图汇总全片采样，采用解码后 RGB8 和 BT.709 系数。风险项需人工复核。</small><pre id="detail"></pre></article>
+<article><h2>分析记录</h2><small>选择右侧记录可定位画面。时间采用源素材时间戳。</small><pre id="detail"></pre></article>
 </main>
 <script type="application/json" id="report">__REPORT__</script>
 <script>
 const $=id=>document.getElementById(id), data=JSON.parse($('report').textContent), shots=data.shots, player=$('player')
-const get=t=>data[t]?.data||{}, loud=get('audio.loudness'), clock=data['video.timeline']?.span||shots[0], offset=clock.start_us
-const sec=t=>(t/1e6).toFixed(3)+' s', label={local_blur:'局部模糊',blur:'模糊',fixed:'固定',horizontal:'水平移动',vertical:'垂直移动',roll:'滚转',push_in:'推近候选',pull_out:'拉远候选',smooth:'平稳',variable:'波动',shake_candidate:'抖动候选',independent_candidate:'主体独立运动',follow_candidate:'跟拍候选',partial_follow_candidate:'部分跟随',mixed:'混合运动',screen_locked:'构图锁定'}
-const topics={'video.quality.risk':'画质提示','video.color':'镜头色彩','video.signal.sample':'信号码值','video.camera_motion.segment':'运镜','video.camera_motion.subject':'主体','video.camera_motion.stability':'稳定性','audio.silence':'静音','audio.impulse':'孤立脉冲','audio.dropout':'断音候选','audio.gap':'音频空档','audio.clipping.longest':'削波候选','audio.dialogue.balance':'对白平衡','audio.high_tone':'持续高频','audio.speech.segment':'语音','video.lighting.flicker':'闪烁候选'}
+const get=t=>data[t]?.data||{}, clock=data['video.timeline']?.span
+const offset=clock?.start_us??get('video.target.request').timeline_start_us??0
+const sec=t=>(t/1e6).toFixed(3)+' s'
+const topics={'video.quality.risk':'画质提示','video.color':'色彩','audio.silence':'静音','audio.gap':'音频空档','audio.speech.segment':'语音','video.tracking.track':'轨迹','video.tracking.gap':'轨迹中断','video.action.interval':'主体动作','video.motion.interval':'运动','video.target.frame':'目标帧','video.semantics.frame':'画面描述','video.semantics.window':'片段描述','video.semantics.detail':'画面细节','video.semantics.review':'复核'}
 function add(parent,tag,text){const e=document.createElement(tag);e.textContent=text;parent.append(e);return e}
 $('name').textContent=data.file
-for(const [k,v] of [['时长',sec(clock.end_us-offset)],['帧数',get('video.timeline').frames],['镜头',shots.length],['轨迹',get('video.tracking').tracks],['综合响度 / LUFS',loud.integrated_lufs],['真峰值 / dBTP',loud.true_peak_dbtp]])add(add($('stats'),'div',k),'span',v??'—')
+const stats=[['起点',sec(shots[0].start_us)],['终点',sec(shots.at(-1).end_us)],['镜头',shots.length],['目标',get('video.target.request').query],['轨迹',get('video.tracking').tracks]]
+for(const [k,v] of stats)if(v!=null&&v!=='')add(add($('stats'),'div',k),'span',v)
 let current=-1
 function seek(t){if(player.getAttribute('src'))player.currentTime=Math.max(0,(t-offset)/1e6)}
-const summary=get('studio.summary')
-const terms={angle:'机位',perspective:'透视与景深',light:'布光',design:'美术',performance:'表演',mood:'情绪',effects:'特效',
- opening:'开场',continuation:'场景延续候选',return_candidate:'元素重现',contrast_candidate:'对比候选',undetermined:'关系待核实',gap:'时间缺口',
- near_beat:'邻近拍点',near_action:'邻近动作峰',direction_match:'同向运动',graphic_match_candidate:'构图匹配候选',
- action_match_candidate:'动作匹配候选',tonal_shift:'色调变化',fast:'较快',held:'较长',typical:'常规',
- hard_cut:'硬切',warm:'偏暖',cool:'偏冷',neutral:'中性',analogous:'邻近色',complementary:'互补色'}
-const word=k=>terms[k]||k||'—'
-if(summary.shots){
- $('tempo').textContent='镜头中位时长 '+sec(summary.median_shot_us)+' · '+summary.near_beat_cuts+' 个切点邻近拍点'
- shots.forEach((s,i)=>{
- const v=s.studio?.energy, b=add($('curve'),'button',v==null?'—':String(i+1))
- b.style.height=(v==null?20:20+v*50)+'px'
- b.title='镜头 '+(i+1)+' · '+(v??'证据不足')
- b.onclick=()=>{show(i);seek(s.start_us)}
- })
-}
-function explain(s,i,entries,detail){
- const p=s.studio,cut=s.cut, box=$('notes')
- $('studio').hidden=!p
- if(!p)return
- box.replaceChildren()
- for(const [n,b] of Array.from($('curve').children).entries())b.classList.toggle('active',n===i)
- function card(title,lines,record,refs=[]){
- const btn=add(box,'button','')
- add(btn,'b',title);add(btn,'span',lines.filter(Boolean).join('\n'))
- add(btn,'small',refs.length?'查阅依据 · '+refs.length:'查看详细记录')
- btn.onclick=()=>{const sample=entries.filter(e=>refs.includes(e.source));detail({record,sample})
- if(sample.length)seek(sample[0].start_us)}
- }
- card('节奏与结构',[word(p.role)+' · '+word(p.pace),...p.art.scenes.slice(0,2),...p.performance.actions.slice(0,2)],p,[...(p.sources.visual||[]),...(p.sources.action||[])])
- card('色彩与光影',[word(p.color.temperature)+' · '+word(p.color.relationship),p.lighting.luma==null?'无逐镜头亮度':'平均亮度 '+p.lighting.luma.toFixed(2)],{lighting:p.lighting,color:p.color},[...(p.sources.color||[]),...(p.sources.lighting||[])])
- if(cut)card('与上一镜头的衔接',[word(cut.transition),cut.editing_candidates.map(word).join(' · '),cut.continuity.shared_objects.join('、'),cut.continuity.scene_candidate?'场景延续候选 · '+(cut.continuity.scene_support==='multiple'?'多项相似':'单类线索'):'',cut.beat?'拍点偏差 '+(cut.beat.offset_us/1000).toFixed(1)+' ms':''],cut)
- if(p.performance.people.length||p.performance.interactions.length)card('表演与互动',[...p.performance.interactions.slice(0,3),...p.performance.people.slice(0,2).map(x=>[x.pose,x.expression,x.gaze].join(' · '))],p.performance,p.sources.visual)
- for(const c of p.candidates)card(word(c.aspect)+'候选',[c.candidate,c.evidence,c.brightness_check==='review'?'与画面较亮区域方向不同，需复核光源和反射。':''],c,[c.source,...(c.brightness_check?p.sources.lighting||[]:[])])
- for(const n of p.production_notes)card(n.area+'参考',[n.text],n,n.sources)
-}
 function show(i){
  if(current===i)return
  current=i
@@ -93,25 +47,16 @@ function show(i){
  sw.style.flex=Number(c.fraction);sw.title=c.hex+' · '+(100*c.fraction).toFixed(1)+'%'}
  const detail=e=>$('detail').textContent=JSON.stringify(e,null,2)
  for(const e of entries){
- const d=e.data,k=d.type||d.mode||d.stability||d.relation||'', btn=add($('list'),'button','')
- add(btn,'time',sec(e.start_us));add(btn,'span',topics[e.topic]||e.topic);add(btn,'small',label[k]||k)
+ const d=e.data, btn=add($('list'),'button','')
+ const label=d.state||d.label||d.text||d.description?.scene||d.type||''
+ add(btn,'time',sec(e.start_us));add(btn,'span',topics[e.topic]||e.topic);add(btn,'small',label)
  btn.onclick=()=>{seek(e.start_us);detail(e)}}
- $('list').scrollTop=0;detail(entries[0]||s);explain(s,i,entries,detail)
- const f=entries.find(e=>e.topic==='video.signal.sample')?.data
- $('note').textContent=f?[f.pixel_format,f.bit_depth+' bit',f.range||'范围未知',f.transfer||'传递函数未知',f.matrix||'矩阵未知'].join('   ·   '):'此镜头没有信号采样'
+ $('list').scrollTop=0;detail(entries[0]||s)
+ $('note').textContent=entries.length ? entries.length+' 条分析记录' : '此镜头无分析记录'
 }
 shots.forEach((s,i)=>{const b=add($('tabs'),'button','镜头 '+(i+1));b.onclick=()=>{show(i);seek(s.start_us)}})
 if(data.media)player.src=data.media
-$('file').onchange=e=>{const file=e.target.files[0];if(file)player.src=URL.createObjectURL(file)}
+$('file').onchange=e=>{const file=e.target.files[0];if(file){if(player.src.startsWith('blob:'))URL.revokeObjectURL(player.src);player.src=URL.createObjectURL(file)}}
 player.ontimeupdate=()=>{const t=offset+player.currentTime*1e6+1;const i=shots.findIndex(s=>s.start_us<=t&&s.end_us>t);if(i>=0)show(i)}
 show(0)
-function draw(id,planes,colors){
- const el=$(id),ctx=el.getContext('2d'),w=el.width=el.clientWidth*2,h=el.height=360
- ctx.fillStyle='#263442';for(let i=1;i<8;i++){ctx.fillRect(i*w/8,0,1,h);ctx.fillRect(0,i*h/8,w,1)}
- planes.forEach((p,k)=>{const n=p.length,dx=w/n/planes.length,dy=h/n,max=Math.log1p(Math.max(...p.flat()))
- ctx.fillStyle=colors[k];p.forEach((row,y)=>row.forEach((v,x)=>{if(v){ctx.globalAlpha=Math.sqrt(Math.log1p(v)/max);ctx.fillRect((x+k*n)*dx,h-(y+1)*dy,dx+.5,dy+.5)}}))})
-}
-const scopes=get('video.scopes')
-if(scopes.waveform){draw('wave',[scopes.waveform],['#85eecd']);draw('rgb',scopes.rgb_parade,['#ff737c','#70e8a1','#67a7ff']);draw('vec',[scopes.vectorscope],['#fbc586'])}
-else $('scopes').style.display='none'
 </script></html>

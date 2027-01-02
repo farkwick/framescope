@@ -7,6 +7,7 @@ from typer.testing import CliRunner
 from framescope import Analysis, Finding, Report, TimeSpan
 from framescope.fusion import TemporalEvents
 from framescope.interfaces.cli import app
+from framescope.interfaces.review import render_review
 
 
 def row(topic, start, end, **data):
@@ -21,11 +22,8 @@ def report(*rows):
     )
 
 
-def events(r, tolerance=120000):
-    return [
-        f.model_dump()
-        for f in TemporalEvents(tolerance_us=tolerance).fuse(r).analyses[-1].findings[:-1]
-    ]
+def events(r):
+    return [f.model_dump() for f in TemporalEvents().fuse(r).analyses[-1].findings[:-1]]
 
 
 def action():
@@ -55,7 +53,6 @@ def test_track_scope_and_evidence():
             peak=True,
             turn=False,
             track_id=1,
-            impact_candidate=True,
         ),
         row(
             "video.semantics.window",
@@ -82,29 +79,16 @@ def test_track_scope_and_evidence():
             occlusion_candidate=False,
         ),
     )
-    a, g = events(r)
+    shot, a, g = events(r)
+    assert shot["topic"] == "event.shot_review"
     d = a["data"]
     assert d["label"] == "dog" and d["source"] == "fixture#1" and d["open_start"]
     assert [x["phase"] for x in d["phases"]] == ["sustained"]
-    assert d["moments"][0]["impact_candidate"]
+    assert d["moments"][0]["peak"]
     assert [c["action"] for c in d["context"]] == ["scene"]
     assert g["topic"] == "event.track_gap" and g["data"]["recovered"]
     fused = TemporalEvents().fuse(r)
     assert TemporalEvents().fuse(fused) == fused and fused.analyses[:-1] == r.analyses
-
-
-@pytest.mark.parametrize(
-    "offset,expected",
-    [(-120000, True), (0, True), (120000, True), (120001, False), (-120001, False)],
-)
-def test_alignment(offset, expected):
-    r = report(
-        row("video.shot", 0, 500000),
-        action(),
-        row("audio.beat", 300000 + offset, 310000 + offset),
-    )
-    links = events(r)[0]["data"]["audio_matches"]
-    assert [f["offset_us"] for f in links] == ([offset] if expected else [])
 
 
 def test_cut_gap_and_word_ownership():
@@ -112,8 +96,6 @@ def test_cut_gap_and_word_ownership():
         row("video.shot", 0, 500000),
         row("video.shot", 500000, 800000),
         row("video.motion.interval", 250000, 600000, state="moving", peak_us=490000),
-        row("audio.beat", 500000, 510000),
-        row("audio.onset", 420000, 430000, relative_strength=1.0),
         row("audio.gap", 450000, 470000),
         row("audio.speech.segment", 500000, 620000, text="test"),
         row("audio.speech.word", 510000, 530000, segment_start_us=500000),
@@ -122,17 +104,15 @@ def test_cut_gap_and_word_ownership():
     results = events(r)
     a, b = [e for e in results if e["topic"] == "event.motion"]
     assert a["span"]["end_us"] == b["span"]["start_us"] == 500000
-    assert not a["data"]["audio_matches"] and not a["data"]["speech"]
+    assert not a["data"]["speech"]
     assert b["data"]["peak_us"] is None and len(b["data"]["speech"]) == 1
     assert next(e for e in results if e["topic"] == "event.speech")["data"]["words"] == [
-        "fixture#7"
+        "fixture#5"
     ]
 
 
 def test_no_events():
     assert events(report()) == []
-    with pytest.raises(ValueError):
-        TemporalEvents(tolerance_us=-1)
 
 
 def test_cli(make_video, tmp_path):
@@ -148,12 +128,9 @@ def test_cli(make_video, tmp_path):
     ]
     saved = tmp_path / "test.json"
     saved.write_text(result.output, encoding="utf8")
-    second = cli.invoke(app, ["events", str(saved), "--tolerance-ms", "10"])
+    second = cli.invoke(app, ["events", str(saved)])
     assert second.exit_code == 0
-    assert (
-        json.loads(second.output)["analyses"][-1]["findings"][-1]["data"]["audio_tolerance_us"]
-        == 10000
-    )
+    assert json.loads(second.output) == data
 
 
 def test_low_contrast_edit(make_video):
@@ -166,33 +143,6 @@ def test_low_contrast_edit(make_video):
     for frames, count in [([a, a, b, b], 2), ([a, a, a + 40, a + 40], 1), ([a, a, b, a, a], 1)]:
         result = VideoAnalysis(Shots).analyze(make_video(frames))
         assert sum(f.topic == "video.shot" for f in result) == count
-
-
-def test_valid_second_nearest_on_same_side_of_gap():
-    r = report(
-        row("video.shot", 0, 500000),
-        action(),
-        row("audio.gap", 305000, 315000),
-        row("audio.beat", 320000, 330000),
-        row("audio.beat", 240000, 250000),
-    )
-    assert events(r)[0]["data"]["audio_matches"][0]["offset_us"] == -60000
-
-
-def test_visual_sound_windows_do_not_create_sync_evidence():
-    r = report(
-        row("video.shot", 0, 500000),
-        action(),
-        row("audio.semantic.event", 300000, 900000, label="impact", review=True),
-        row("audio.dialogue.turn", 500000, 800000, speaker="SPK_01"),
-    )
-    result = events(r)
-    assert {x["topic"] for x in result} == {"event.action", "event.shot_audio"}
-    a = next(x["data"] for x in result if x["topic"] == "event.action")
-    assert a["audio_matches"] == []
-    assert len(a["audio_context"]) == 1
-    match = a["audio_context"][0]
-    assert match["overlap_us"] == 120000 and match["review"] and match["label"] == "impact"
 
 
 def test_alignment_reports_offsets_and_excludes_only_missing_audio():
@@ -219,48 +169,13 @@ def test_alignment_reports_offsets_and_excludes_only_missing_audio():
     )
 
 
-@pytest.mark.parametrize(
-    "label,review,gap,expected",
-    [
-        ("impact", False, False, True),
-        ("dog", False, False, False),
-        ("impact", True, False, False),
-        ("impact", False, True, False),
-    ],
-)
-def test_impact_requires_onset_and_supported_semantics(label, review, gap, expected):
-    rows = [
-        row("video.shot", 0, 500000),
-        action(),
-        row(
-            "video.action.moment",
-            300000,
-            310000,
-            peak=True,
-            turn=False,
-            track_id=1,
-            impact_candidate=True,
-        ),
-        row("audio.onset", 325000, 330000, relative_strength=1),
-        row("audio.semantic.event", 0, 500000, label=label, review=review),
-    ]
-    if gap:
-        rows.append(row("audio.gap", 310000, 315000))
-    event = next(e for e in events(report(*rows)) if e["topic"] == "event.action")
-    match = event["data"]["moments"][0]["audio_impact_match"]
-    assert bool(match) == expected
-    if expected:
-        assert match["offset_us"] == 25000
-        assert match["semantic_source"] == "fixture#4"
-
-
 def test_shot_review_clips_evidence_and_preserves_original():
     source = report(
         row("video.shot", 0, 500),
         row("video.shot", 500, 1000),
         row("video.color", 0, 500),
         row("video.color", 500, 1000),
-        row("audio.dropout", 490, 510),
+        row("audio.silence", 490, 510),
         row("video.quality.risk", 500, 700),
     )
     first, second = [
@@ -271,3 +186,37 @@ def test_shot_review_clips_evidence_and_preserves_original():
     assert second[-1]["start_us"] == 500
     assert second[1]["source"] == "fixture#5"
     assert TemporalEvents().fuse(TemporalEvents().fuse(source)) == TemporalEvents().fuse(source)
+
+
+def test_target_review_groups_frames_and_escapes_text(tmp_path):
+    query = "</script><script>alert(1)</script>"
+    source = report(
+        Finding(topic="video.target.request", kind="observation", data={"query": query}),
+        row("video.target.frame", 200, 300, shot=1, state="initialized"),
+        row("video.target.frame", 300, 400, shot=1, state="tracked"),
+        row("video.target.frame", 400, 500, shot=2, state="lost"),
+    )
+    output = tmp_path / "targets.html"
+    media = tmp_path / "a #1.mp4"
+    media.touch()
+    render_review(source, output, media)
+    html = output.read_text(encoding="utf8")
+    assert query not in html
+    payload = json.loads(html.split('id="report">', 1)[1].split("</script>", 1)[0])
+    assert payload["media"] == "./a%20%231.mp4"
+    first, second = payload["shots"]
+    assert first["start_us"] == 200 and first["end_us"] == second["start_us"] == 400
+    assert second["evidence"][0]["data"]["state"] == "lost"
+    assert payload["video.target.request"]["data"]["query"] == query
+
+
+@pytest.mark.parametrize("ref", ["fixture#1", "fixture#99"])
+def test_review_rejects_out_of_shot_or_missing_evidence(tmp_path, ref):
+    source = report(
+        row("event.shot_review", 0, 20, evidence=[{"topic": "audio.silence", "source": ref}]),
+        row("audio.silence", 20, 40),
+    )
+    page = tmp_path / "report.html"
+    with pytest.raises(ValueError, match="outside shot|Broken evidence"):
+        render_review(source, page)
+    assert not page.exists()

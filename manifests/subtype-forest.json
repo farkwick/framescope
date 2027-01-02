@@ -1,9 +1,0 @@
-{
-  "name": "subtype-forest",
-  "version": "1",
-  "task": "shot-boundary-detection",
-  "backend": "numpy",
-  "license": "Local SBD development model; see dataset terms",
-  "sha256": "b2b10f26312cdcbcd0b42eac89af804512b341c7237ac2046fad1a458ce9521d",
-  "size_bytes": 946432
-}

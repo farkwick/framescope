@@ -2,7 +2,6 @@ import cv2
 import numpy as np
 import pytest
 
-from framescope.analyzers.video.quality.compression import artifacts
 from framescope.analyzers.video.quality.spatial import measure
 from framescope.core import TimeSpan
 from framescope.pipeline import Image
@@ -32,18 +31,3 @@ def test_exposure_regions():
     data, grid = metrics(gray)
     assert data["clipped_fraction"] == pytest.approx(1 / 9)
     assert grid[0]["clipped_fraction"] == 1 and grid[1]["clipped_fraction"] == 0
-
-
-def test_artifacts():
-    x = np.arange(96)
-
-    def scan(row):
-        return artifacts(np.tile(row.astype(np.uint8), (64, 1)))
-
-    assert scan(x)["banding_fraction"] == 0
-    assert scan((x // 6) * 6)["banding_fraction"] == 1
-    assert scan((x // 8 % 2) * 24)["block_excess"] == 24
-    edge = np.where(x < 48, 40, 180)
-    assert scan(edge)["ringing_fraction"] == 0
-    edge[47], edge[48] = 32, 188
-    assert scan(edge)["ringing_fraction"] == 1

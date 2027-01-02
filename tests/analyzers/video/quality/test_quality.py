@@ -41,4 +41,4 @@ def test_cli_video(make_video):
     report = Report.model_validate_json(res.stdout)
     assert len(report.analyses) == 2
     topics = {f.topic for f in report.analyses[1].findings}
-    assert {"video.timeline", "video.shot", "video.appearance", "video.quality.risk"} <= topics
+    assert {"video.timeline", "video.shot", "video.quality", "video.quality.risk"} <= topics

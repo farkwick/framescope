@@ -41,7 +41,6 @@ class Sample:
     step: Step
     energy: float
     limb: float | None
-    saliency: float | None
 
 
 def _events(seq: list[Sample]) -> Iterator[Finding]:
@@ -131,11 +130,6 @@ def _events(seq: list[Sample]) -> Iterator[Finding]:
                         "energy_diagonals_s": smooth[k],
                         "limb_px_s": p.limb,
                         "speed_px_s": p.step.speed,
-                        "saliency_share": p.saliency,
-                        "impact_candidate": is_peak
-                        and smooth[k] >= 0.25
-                        and p.saliency is not None
-                        and p.saliency >= 0.15,
                     },
                 )
         yield phase(first, j, prev)
@@ -156,7 +150,6 @@ def analyze(
     steps: dict[int, list[Step]],
     poses: dict[int, dict[int, Skeleton]],
     sizes: dict[int, tuple[int, int]],
-    shares: dict[tuple[int, int], float],
 ) -> Iterator[Finding]:
     intervals = moments = unknown = 0
     for track, sequence in steps.items():
@@ -175,7 +168,7 @@ def analyze(
                 continue
             limb = articulation(joints.get(step.frame - 1), joints.get(step.frame))
             energy = max(speed, limb or 0.0) / hypot(*sizes[step.frame])
-            run.append(Sample(step, energy, limb, shares.get((step.frame, track))))
+            run.append(Sample(step, energy, limb))
         for event in _events(run):
             intervals += int(event.topic == "video.action.interval")
             moments += int(event.topic == "video.action.moment")

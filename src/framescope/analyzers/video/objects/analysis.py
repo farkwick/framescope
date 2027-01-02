@@ -6,12 +6,7 @@ import numpy as np
 from pydantic import JsonValue
 
 from framescope.analyzers.video.action import analyze as analyze_actions
-from framescope.analyzers.video.cinematography.composition.analysis import Composition
-from framescope.analyzers.video.cinematography.composition.layout import Subject, subject
-from framescope.analyzers.video.cinematography.movement import movements
-from framescope.analyzers.video.cinematography.scale import Frame, scales
 from framescope.analyzers.video.pose import Pose
-from framescope.analyzers.video.saliency.maps import compute
 from framescope.analyzers.video.subject_motion import SubjectMotion
 from framescope.analyzers.video.tracking import Tracker
 from framescope.analyzers.video.tracking.association import Observation, describe
@@ -78,25 +73,20 @@ class Objects:
         track: bool = False,
         track_support: bool = False,
         subject_motion: bool = False,
-        composition: bool = False,
-        cinematography: bool = False,
         action: bool = False,
         pose_session: Session | None = None,
         refine_masks: bool = False,
         max_gap_us: int = 800000,
     ):
         self.action = action
-        self.composition = Composition() if composition else None
-        self.cinematography = cinematography
-        self.primary: list[tuple[int, Subject] | None] = []
-        subject_motion = subject_motion or action or composition or cinematography
+        subject_motion = subject_motion or action
         self.track_support = track_support
         self.weak: dict[int, list[Observation]] = {}
         track = track or track_support or subject_motion or pose_session is not None
         self.pose = Pose(pose_session) if pose_session is not None else None
         if subject_motion and interval_us:
             raise ValueError("Subject motion requires every frame")
-        self.motion = SubjectMotion(include_empty=cinematography) if subject_motion else None
+        self.motion = SubjectMotion() if subject_motion else None
         if interval_us is None:
             interval_us = 0 if track else 500000
         if interval_us < 0 or not 0 < threshold < 1:
@@ -154,23 +144,12 @@ class Objects:
         h, w = image.rgb.shape[:2]
         if self.directory is not None and not self.events:
             self.directory.mkdir(parents=True, exist_ok=False)
-        response = (
-            cv2.resize(compute(image, prev).combined ** 2, (w, h))
-            if found or self.composition
-            else None
-        )
-        total = float(response.sum()) if response is not None else 0.0
         entries: list[JsonValue] = []
         ranks = []
-        subjects = []
         for number, instance in enumerate(found, 1):
             mask = instance.mask
             area = float(mask.mean())
-            share = (
-                float(response[mask].sum() / total) if response is not None and total else None
-            )
-            rank = 0.5 * area + 0.5 * share if share is not None else area
-            ranks.append(rank)
+            ranks.append(area)
             if observations:
                 cx, cy = observations[number - 1].center
             else:
@@ -179,8 +158,6 @@ class Objects:
                 cy = (m["m01"] / m["m00"] + 0.5) / h
             name = LABELS[instance.category]
             self.categories.add(name)
-            if self.composition or self.cinematography:
-                subjects.append(subject(mask, (cx, cy), rank, name))
             data: dict[str, JsonValue] = {
                 "instance": number,
                 "category_id": instance.category,
@@ -189,8 +166,6 @@ class Objects:
                 "box": [*instance.box],
                 "area_fraction": area,
                 "center": [cx, cy],
-                "saliency_share": share,
-                "prominence": rank,
                 "touches_border": bool(
                     mask[0].any() or mask[-1].any() or mask[:, 0].any() or mask[:, -1].any()
                 ),
@@ -209,12 +184,6 @@ class Objects:
                 _save(self.directory / filename, mask)
                 data["mask"] = filename
             entries.append(data)
-        if self.cinematography:
-            best = int(np.argmax(ranks)) if ranks else None
-            self.primary.append((best, subjects[best]) if best is not None else None)
-        if self.composition:
-            assert response is not None
-            self.composition.push(image, subjects, [o.mask for o in found], response)
         self.count += len(entries)
         self.events.append(
             Finding(
@@ -257,18 +226,12 @@ class Objects:
             for r in reports
             if r.topic == "video.tracking.track" and isinstance(r.data["track_id"], int)
         }
-        shares: dict[tuple[int, int], float] = {}
         for event, ids in zip(self.events, links, strict=True):
             items = event.data["instances"]
             assert isinstance(items, list)
             linked: list[JsonValue] = []
             for entry, number in zip(items, ids, strict=True):
                 assert isinstance(entry, dict)
-                if self.action:
-                    share = entry["saliency_share"]
-                    frame = event.data["frame"]
-                    if isinstance(share, float) and isinstance(frame, int):
-                        shares[frame, number] = share
                 label = track_labels[number]
                 conflict = entry["label"] != label
                 linked.append(
@@ -302,30 +265,8 @@ class Objects:
         if self.motion:
             centers = [[o.center for o in obs] for _, _, obs in self.tracker.samples]
             yield from self.motion.finish(links, centers)
-            if self.cinematography:
-                frames = [
-                    Frame(index, span, shot, ids[p[0]] if p else None, p[1] if p else None)
-                    for (index, span, _, _), shot, ids, p in zip(
-                        self.motion.pairs,
-                        self.tracker.sample_shots,
-                        links,
-                        self.primary,
-                        strict=True,
-                    )
-                ]
-                yield from scales(frames, self.pose.tracks if self.pose else {})
-                yield from movements(frames, self.motion)
-            if self.composition:
-                shots = {
-                    int(str(r.data["track_id"])): int(str(r.data["shot"]))
-                    for r in reports
-                    if r.topic == "video.tracking.track"
-                }
-                yield from self.composition.finish(
-                    links, self.motion.steps, self.pose.tracks if self.pose else {}, shots
-                )
             if self.action:
                 sizes = {frame: size for frame, _, size, _ in self.motion.pairs}
                 yield from analyze_actions(
-                    self.motion.steps, self.pose.tracks if self.pose else {}, sizes, shares
+                    self.motion.steps, self.pose.tracks if self.pose else {}, sizes
                 )

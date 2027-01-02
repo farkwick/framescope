@@ -28,13 +28,12 @@ def test_shared_pass(make_video, monkeypatch, details):
     assert calls == 1
     report = Report.model_validate_json(res.stdout)
     topics = [f.topic for f in report.analyses[-1].findings]
-    for name in ("motion", "camera", "color", "lighting", "saliency"):
+    for name in ("motion", "camera", "color"):
         assert "video." + name in topics
     for name in (
         "motion.flow",
         "camera.transform",
         "color.frame",
-        "lighting.frame",
         "quality.frame",
     ):
         assert ("video." + name in topics) == details
@@ -48,14 +47,14 @@ def test_details_needs_video():
 def test_large_redirected_report_preserves_all_utf8_fields(make_video):
     path = make_video([20, 20, 180, 180])
     result = CliRunner().invoke(
-        app, ["analyze", str(path), "--events", "--scopes", "--max-width", "48"]
+        app, ["analyze", str(path), "--events", "--video", "--max-width", "48"]
     )
     assert result.exit_code == 0, result.output[:300]
     report = Report.model_validate_json(result.stdout)
     rows = [e for a in report.analyses for e in a.findings]
     assert next(e for e in rows if e.topic == "video.timeline").data["max_width"] == 48
     assert sum(e.topic == "event.shot_review" for e in rows) == 2
-    assert any(e.topic == "video.scopes" for e in rows)
+    assert any(e.topic == "video.color" for e in rows)
 
 
 def test_review_offline_escapes_source_and_refuses_overwrite(make_video, tmp_path):
@@ -74,3 +73,28 @@ def test_review_offline_escapes_source_and_refuses_overwrite(make_video, tmp_pat
     assert payload["source"] not in text and "__REPORT__" not in text
     assert cli.invoke(app, args).exit_code != 0
     assert page.read_text(encoding="utf8") == text
+
+
+def test_events_and_semantics_skip_unrequested_video_measurements(make_video, monkeypatch):
+    from unittest.mock import Mock
+
+    session = Mock(model="local", max_images=3)
+    session.generate.return_value = (
+        '{"scene":"road","subjects":[],"action":"still","uncertain":[]}'
+    )
+    monkeypatch.setattr("framescope.interfaces.cli.Runtime.vision", lambda *a, **kw: session)
+    video = make_video([0, 0, 0])
+    for option in ("--semantics", "--events", "--shot-detector"):
+        args = [option, "builtin"] if option == "--shot-detector" else [option]
+        if option == "--semantics":
+            args.append("--basic-semantics")
+        result = CliRunner().invoke(app, ["analyze", str(video), *args])
+        assert result.exit_code == 0, result.output
+        report = Report.model_validate_json(result.stdout)
+        topics = {f.topic for a in report.analyses for f in a.findings}
+        assert "video.shot" in topics
+        assert not topics.intersection(
+            {"video.quality", "video.motion", "video.camera", "video.color"}
+        )
+        if option == "--semantics":
+            assert "video.semantics.frame" in topics

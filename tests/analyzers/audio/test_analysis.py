@@ -64,8 +64,30 @@ def test_cli(tmp_path):
     data = json.loads(result.output)["analyses"][1]
     assert data["analyzer"] == "audio.analysis"
     assert sum(1 for x in data["findings"] if x["topic"] == "audio.energy") == 10
-    assert cli.invoke(app, [*args, "--rhythm"]).exit_code == 0
     assert cli.invoke(app, [*args, "--language", "zh"]).exit_code == 1
     assert cli.invoke(app, [*args, "--audio-stream", "1"]).exit_code == 1
     with pytest.raises(ModelUnavailable):
         Runtime().speech(tmp_path)
+
+
+def test_speech_cli_without_extra_audio_models(tmp_path, monkeypatch):
+    source = fixture(tmp_path / "speech.mka")
+    monkeypatch.setattr(Runtime, "speech", lambda self, path: Fake())
+    result = CliRunner().invoke(
+        app,
+        [
+            "analyze",
+            str(source),
+            "--speech-model",
+            str(tmp_path),
+            "--audio-stream",
+            "1",
+            "--language",
+            "zh",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    audio = json.loads(result.output)["analyses"][1]
+    segments = [f for f in audio["findings"] if f["topic"] == "audio.speech.segment"]
+    assert [s["span"]["start_us"] for s in segments] == [600000, 1600000]
+    assert audio["findings"][-1]["data"]["speech_model"] == "local"

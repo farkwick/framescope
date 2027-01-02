@@ -7,7 +7,6 @@ import cv2
 import numpy as np
 
 from framescope.analyzers.video.camera.geometry import shared_estimate
-from framescope.analyzers.video.lighting.exposure import Flicker
 from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
@@ -34,7 +33,6 @@ class Continuity:
         self.previous: Image | None = None
         self.intervals: deque[int] = deque(maxlen=15)
         self.events: list[Finding] = []
-        self.flicker = Flicker()
         self.still_start: int | None = None
         self.anchor: np.ndarray | None = None
         self.velocity: tuple[float, float] | None = None
@@ -71,7 +69,6 @@ class Continuity:
         self.speed_peak = 0.0
 
     def push(self, image: Image) -> None:
-        self.flicker.push(image)
         prev, self.previous = self.previous, image
         if prev is None:
             return
@@ -119,11 +116,4 @@ class Continuity:
         if self.previous:
             self._end_still(self.previous.span.end_us)
             self._end_shake(self.previous.span.start_us)
-        for event in self.flicker.finish():
-            if event.span:
-                self.events.append(
-                    risk(
-                        "flicker", event.span, "reversals", int(str(event.data["reversals"])), 3
-                    )
-                )
         yield from self.events

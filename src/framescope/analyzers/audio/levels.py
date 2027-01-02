@@ -24,56 +24,6 @@ class _Channel:
     peak_us: int | None = None
     near: int = 0
 
-    clipped_samples: int = 0
-    clip_runs: int = 0
-    longest: int = 0
-    longest_span: TimeSpan | None = None
-    tail: int = 0
-    tail_sign: int = 0
-    tail_end: int | None = None
-    tail_start: int = 0
-
-    def check_clipping(self, b: Block, index: int) -> None:
-        # Three consecutive same-polarity samples at the 16-bit rail or beyond.
-        # Keep only the longest span, even on heavily overloaded recordings.
-        samples = b.samples[index]
-        rail = 32767 / 32768
-        signs = (samples >= rail).astype(np.int8) - (samples <= -rail).astype(np.int8)
-        edges = np.flatnonzero(np.diff(signs, prepend=np.int8(0), append=np.int8(0)))
-        left, right = edges[:-1], edges[1:]
-        active = signs[left] != 0
-        left, right = left[active], right[active]
-        if not len(left):
-            self.tail = 0
-            return
-        lengths = right - left
-        joined = (
-            self.tail
-            and self.tail_end == b.start_us
-            and left[0] == 0
-            and signs[0] == self.tail_sign
-        )
-        if joined:
-            lengths[0] += self.tail
-            if self.tail >= 3:
-                self.clip_runs -= 1
-                self.clipped_samples -= self.tail
-        qualifying = lengths[lengths >= 3]
-        self.clip_runs += len(qualifying)
-        self.clipped_samples += int(qualifying.sum())
-        best = int(lengths.argmax())
-        if lengths[best] >= 3 and lengths[best] > self.longest:
-            self.longest = int(lengths[best])
-            self.longest_span = TimeSpan(
-                start_us=self.tail_start if joined and best == 0 else b.time(int(left[best])),
-                end_us=b.time(int(right[best])),
-            )
-        self.tail = int(lengths[-1]) if right[-1] == len(samples) else 0
-        if not joined or len(left) > 1:
-            self.tail_start = b.time(int(left[-1]))
-        self.tail_sign = int(signs[-1])
-        self.tail_end = b.span.end_us
-
     def describe(self, index: int) -> JsonValue:
         rms = sqrt(self.squares / self.count)
         return {
@@ -84,9 +34,6 @@ class _Channel:
             "crest_factor_db": db(self.peak / rms) if rms else None,
             "dc_offset": self.total / self.count,
             "near_full_scale_samples": self.near,
-            "clip_candidate_runs": self.clip_runs,
-            "clip_candidate_samples": self.clipped_samples,
-            "longest_clip_samples": self.longest,
         }
 
 
@@ -128,10 +75,6 @@ class Levels:
             channel.total += float(a[i].sum(dtype=np.float64))
             channel.squares += float(squared[i].sum())
             channel.near += int(np.count_nonzero(absolute[i] >= threshold))
-            if peak >= 32767 / 32768:
-                channel.check_clipping(b, i)
-            else:
-                channel.tail = 0
         del squared
         hop = max(1, round(b.rate * 0.02))
         starts = np.arange(0, a.shape[1], hop)
@@ -169,18 +112,6 @@ class Levels:
     def finish(self) -> Iterator[Finding]:
         for name in list(self.runs):
             yield from self.close(name)
-        for index, channel in enumerate(self.channels):
-            if channel.longest_span:
-                yield Finding(
-                    topic="audio.clipping.longest",
-                    kind="inference",
-                    span=channel.longest_span,
-                    data={
-                        "channel": index,
-                        "samples": channel.longest,
-                        "runs": channel.clip_runs,
-                    },
-                )
         yield Finding(
             topic="audio.levels",
             kind="observation",

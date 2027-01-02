@@ -35,7 +35,6 @@ def run(speeds, turn=None):
             {1: steps},
             {},
             {s.frame: (60, 80) for s in steps},
-            {(s.frame, 1): 0.4 for s in steps},
         )
     )
 
@@ -46,7 +45,7 @@ def test_phases_reversal_and_peak():
     assert phases[0] == "preparation_candidate" and phases[-1] == "settling_candidate"
     assert "accelerating" in phases and "decelerating" in phases
     assert any(e.data.get("turn") and e.span == span(4) for e in events)
-    assert any(e.data.get("impact_candidate") and e.span == span(5) for e in events)
+    assert any(e.data.get("peak") and e.span == span(5) for e in events)
     assert events[-1].data["intervals"] == 1
 
 
@@ -76,7 +75,7 @@ def test_limb_motion_relative_to_torso():
     assert articulation(a, b) == pytest.approx(100)
     assert articulation(None, b) is None
     step = Step(1, 1, span(0), (0, 0), (0, 0), (0, 0), None, False, False, "still")
-    events = list(analyze({1: [step]}, {1: {0: a, 1: b}}, {1: (60, 80)}, {}))
+    events = list(analyze({1: [step]}, {1: {0: a, 1: b}}, {1: (60, 80)}))
     assert events[-1].data["moments"] == 1
 
 

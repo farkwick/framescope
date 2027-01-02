@@ -34,50 +34,13 @@ def _validate_output_dirs(directories: dict[str, Path | None]) -> None:
 @app.command()
 def analyze(
     source: Path,
-    studio: bool = typer.Option(
-        False,
-        "--studio",
-        help="Build shot, continuity, editing and production notes. Includes --events.",
-    ),
     events: bool = typer.Option(
         False,
         "--events",
-        help="Fuse available video motion and audio events. Add --action for subject phases.",
+        help="Index available observations by shot on the source timeline.",
     ),
     audio: bool = typer.Option(
         False, "--audio", help="Measure audio levels, silence and near-full-scale intervals."
-    ),
-    loudness: bool = typer.Option(
-        False, "--loudness", help="Measure integrated LUFS, LRA and true peak with FFmpeg."
-    ),
-    speaker_model: Annotated[
-        Path | None,
-        typer.Option(
-            "--speaker-model", help="Local speaker embedding ONNX, requires --speech-model."
-        ),
-    ] = None,
-    film_stems: Annotated[
-        Path | None,
-        typer.Option(
-            "--film-stems", help="Local TIGER DnR ONNX for dialogue, music and effects."
-        ),
-    ] = None,
-    music_stems: Annotated[
-        Path | None, typer.Option("--music-stems", help="Local HTDemucs safetensors.")
-    ] = None,
-    stems_dir: Annotated[
-        Path | None,
-        typer.Option("--stems-dir", help="Save separated WAV segments into a new directory."),
-    ] = None,
-    audio_model: Annotated[
-        Path | None,
-        typer.Option("--audio-model", help="Local CLAP directory for sound candidates."),
-    ] = None,
-    audio_profile: bool = typer.Option(
-        False, "--audio-profile", help="Analyze spectral energy and music dynamics."
-    ),
-    rhythm: bool = typer.Option(
-        False, "--rhythm", help="Estimate audio onsets, pulse and tempo."
     ),
     audio_stream: int | None = typer.Option(
         None, "--audio-stream", min=0, help="Absolute audio stream index."
@@ -92,23 +55,22 @@ def analyze(
     language: str | None = typer.Option(
         None, "--language", help="Speech language code, e.g. zh. Default: auto."
     ),
-    video: bool = typer.Option(False, "--video", help="Decode and analyze the video stream."),
+    video: bool = typer.Option(
+        False, "--video", help="Measure basic color, quality, motion and camera movement."
+    ),
     shot_detector: str | None = typer.Option(
         None,
         "--shot-detector",
-        help="builtin, adaptive, autoshot, transnetv2, hybrid, fast-hybrid, fusion, consensus or cascade. Non-default enables video.",
+        help="builtin (default) or transnetv2. Enables shot detection.",
     ),
     shot_dml: int | None = typer.Option(
-        None, "--shot-dml", min=0, help="DirectML adapter index for neural shots (default CPU)."
+        None, "--shot-dml", min=0, help="DirectML adapter index for TransNetV2."
     ),
     max_width: int = typer.Option(
         640,
         "--max-width",
         min=32,
         help="Analysis image width ceiling. Native color samples retain source resolution.",
-    ),
-    scopes: bool = typer.Option(
-        False, "--scopes", help="Sample native signal levels and RGB scopes. Enables video."
     ),
     details: bool = typer.Option(
         False, "--details", help="Include frame measurements or 100 ms audio energy."
@@ -162,16 +124,6 @@ def analyze(
     ),
     vision_model: str = typer.Option("qwen3-vl:4b", "--vision-model"),
     ollama_port: int = typer.Option(11434, "--ollama-port", min=1, max=65535),
-    cinematography: bool = typer.Option(
-        False,
-        "--cinematography",
-        help="Estimate subject scale and camera motion. Add --pose for human framing.",
-    ),
-    composition: bool = typer.Option(
-        False,
-        "--composition",
-        help="Analyze composition per frame and track. Add --pose for person framing.",
-    ),
     action: bool = typer.Option(
         False,
         "--action",
@@ -214,13 +166,11 @@ def analyze(
             validate_detector(
                 shot_detector or os.getenv("FRAMESCOPE_SHOT_DETECTOR", "builtin"), shot_dml
             )
-        video = video or scopes or max_width != 640 or shot_detector not in (None, "builtin")
-        _validate_output_dirs(
-            {"stems-dir": stems_dir, "masks-dir": masks_dir, "depth-dir": depth_dir}
-        )
+        shots_requested = shot_detector is not None or shot_dml is not None or max_width != 640
+        _validate_output_dirs({"masks-dir": masks_dir, "depth-dir": depth_dir})
         analyzers: list[Analyzer] = [MediaProbe()]
         metadata = None
-        events = events or studio
+        index_video = False
         if events:
             metadata = Engine(analyzers).analyze(source)
             analyzers = []
@@ -233,56 +183,24 @@ def analyze(
                 if stream.get("codec_type") == "video" and not (
                     isinstance(flags, dict) and flags.get("attached_pic")
                 ):
-                    video = True
+                    index_video = True
                 if stream.get("codec_type") == "audio":
-                    rhythm = True
-            if not (video or rhythm):
+                    audio = True
+            if not (index_video or audio):
                 raise ValueError("No audio or video streams for events")
-            action = action or cinematography or composition or subject_motion
-        rhythm = rhythm or audio_profile
-        if music_stems and film_stems:
-            raise ValueError("Select one separation model per run")
-        if stems_dir and not (music_stems or film_stems):
-            raise ValueError("--stems-dir requires --music-stems or --film-stems")
-        audio = (
-            film_stems is not None
-            or music_stems is not None
-            or audio
-            or audio_model is not None
-            or loudness
-            or rhythm
-            or speech_model is not None
-        )
-        if speaker_model and not speech_model:
-            raise ValueError("--speaker-model requires --speech-model")
+        audio = audio or speech_model is not None
         if language is not None and speech_model is None:
             raise ValueError("--language requires --speech-model")
         if audio_stream is not None and not audio:
             raise ValueError("--audio-stream requires audio analysis")
         if audio:
             from framescope.analyzers.audio import AudioAnalysis
-            from framescope.infrastructure.models.acoustic import Clap
-            from framescope.infrastructure.models.cinema import Tiger
-            from framescope.infrastructure.models.speaker import SherpaSpeaker
-            from framescope.infrastructure.models.stems import HTDemucs
 
-            separator = None
-            if music_stems:
-                separator = HTDemucs(music_stems)
-            elif film_stems:
-                separator = Tiger(film_stems)
             speech = Runtime().speech(speech_model) if speech_model else None
             analyzers.append(
                 AudioAnalysis(
                     stream_index=audio_stream,
                     details=details,
-                    beats=rhythm,
-                    profile=audio_profile,
-                    meter=loudness,
-                    separator=separator,
-                    stems_dir=stems_dir,
-                    matcher=Clap(audio_model) if audio_model else None,
-                    speaker=SherpaSpeaker(speaker_model) if speaker_model else None,
                     speech=speech,
                     language=language,
                 )
@@ -296,9 +214,7 @@ def analyze(
             enrichment = Semantics(
                 Runtime().vision(vision_model, port=ollama_port),
                 elements=not basic_semantics,
-                studio=studio,
             )
-            video = True
         elif vision_model != "qwen3-vl:4b" or ollama_port != 11434:
             raise ValueError("--vision-model and --ollama-port require --semantics")
         depth = depth or depth_dir is not None or stabilize_depth
@@ -306,7 +222,7 @@ def analyze(
             depth_ms = 0 if stabilize_depth else 500
         if stabilize_depth and depth_ms:
             raise ValueError("--stabilize-depth requires --depth-ms 0")
-        subject_motion = subject_motion or action or composition or cinematography
+        subject_motion = subject_motion or action
         track = track or track_support or subject_motion or pose
         if subject_motion and objects_ms:
             raise ValueError("--subject-motion requires --objects-ms 0")
@@ -326,14 +242,7 @@ def analyze(
         if not (depth or objects) and device != "auto":
             raise ValueError("--device requires --objects or --depth")
         with ExitStack() as stack:
-            if video or depth or objects:
-                from framescope.analyzers.video.appearance import Appearance
-                from framescope.analyzers.video.camera import Camera
-                from framescope.analyzers.video.color import Color
-                from framescope.analyzers.video.lighting import Lighting
-                from framescope.analyzers.video.motion import Motion
-                from framescope.analyzers.video.quality import Quality
-                from framescope.analyzers.video.saliency import Saliency
+            if video or index_video or shots_requested or semantics or depth or objects:
                 from framescope.analyzers.video.shots import shot_factory
                 from framescope.pipeline import VideoAnalysis
 
@@ -349,11 +258,17 @@ def analyze(
                 ):
                     shot_dml = int(os.environ["FRAMESCOPE_SHOT_DML"])
                 create_shots = shot_factory(detector, dml=shot_dml)
-                processors = []
-                if scopes:
-                    from framescope.analyzers.video.color.scopes import Scopes
+                processors = [create_shots]
+                if video:
+                    from framescope.analyzers.video.camera import Camera
+                    from framescope.analyzers.video.color import Color
+                    from framescope.analyzers.video.motion import Motion
+                    from framescope.analyzers.video.quality import Quality
 
-                    processors.append(Scopes)
+                    processors.extend(
+                        partial(cls, per_frame=details)
+                        for cls in (Quality, Motion, Camera, Color)
+                    )
                 if objects:
                     from framescope.analyzers.video.objects import MODEL_KEY as OBJECT_KEY
                     from framescope.analyzers.video.objects import Objects
@@ -380,8 +295,6 @@ def analyze(
                             track=track,
                             track_support=track_support,
                             subject_motion=subject_motion,
-                            composition=composition,
-                            cinematography=cinematography,
                             action=action,
                             refine_masks=refine_masks,
                             max_gap_us=track_gap_ms * 1000,
@@ -405,14 +318,6 @@ def analyze(
 
                 analyzers.append(
                     VideoAnalysis(
-                        create_shots,
-                        partial(Appearance, per_frame=details),
-                        partial(Quality, per_frame=details),
-                        partial(Motion, per_frame=details),
-                        partial(Camera, per_frame=details or studio),
-                        partial(Color, per_frame=details),
-                        partial(Lighting, per_frame=details, per_shot=studio),
-                        partial(Saliency, per_frame=details),
                         *processors,
                         stream_index=stream_index,
                         max_width=max_width,
@@ -430,10 +335,6 @@ def analyze(
                 report = TemporalEvents().fuse(
                     Report(source=report.source, analyses=metadata.analyses + report.analyses)
                 )
-                if studio:
-                    from framescope.fusion.studio import Studio
-
-                    report = Studio().fuse(report)
     except (ValueError, OSError, RuntimeError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -448,6 +349,9 @@ def target(
         None, "--box", help="Initial normalized LEFT TOP RIGHT BOTTOM."
     ),
     start_frame: int = typer.Option(0, min=0),
+    link_shots: bool = typer.Option(
+        False, "--link-shots", help="Attempt appearance matching across cuts."
+    ),
     retry_ms: int = typer.Option(500, min=0),
     mask_dir: Annotated[
         Path | None, typer.Option(help="New directory for binary PNG masks.")
@@ -459,7 +363,7 @@ def target(
     vision_model: str = typer.Option("qwen3-vl:2b"),
     ollama_port: int = typer.Option(11434, min=1, max=65535),
 ):
-    """Locate, segment and follow one target. Text enables re-identification after cuts."""
+    """Locate, segment and follow one target. Use --link-shots to search beyond the initial shot."""
     from framescope.analyzers.video.targets import Target
     from framescope.analyzers.video.targets.ground import Grounder
 
@@ -476,6 +380,7 @@ def target(
                 locate=locate,
                 box=box,
                 start_frame=start_frame,
+                link_shots=link_shots,
                 retry_ms=retry_ms,
                 directory=mask_dir,
                 detector=stack.enter_context(Runtime().open(MODEL_KEY)) if objects else None,
@@ -488,23 +393,13 @@ def target(
 
 
 @app.command("events")
-def fuse_events(
-    source: Path,
-    studio: bool = typer.Option(
-        False, "--studio", help="Rebuild shot interpretation and production notes."
-    ),
-    tolerance_ms: int = typer.Option(120, "--tolerance-ms", min=0),
-):
+def fuse_events(source: Path):
     """Build a temporal layer from an existing FrameScope JSON report offline."""
     from framescope.fusion import TemporalEvents
 
     try:
         report = Report.model_validate_json(source.read_bytes())
-        result = TemporalEvents(tolerance_us=tolerance_ms * 1000).fuse(report)
-        if studio:
-            from framescope.fusion.studio import Studio
-
-            result = Studio(tolerance_us=tolerance_ms * 1000).fuse(result)
+        result = TemporalEvents().fuse(report)
         _output(result)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         typer.echo(f"Cannot fuse report: {exc}", err=True)

@@ -55,7 +55,12 @@ def test_cross_shot_reacquisition_and_ambiguity(make_video):
         calls.append(query)
         return [box(62 if rgb[0, 0, 0] else 10)]
 
-    frames = list(Target(query="红块", locate=locate).analyze(video))[1:]
+    initial = list(Target(query="红块", locate=locate).analyze(video))
+    assert initial[0].data["link_shots"] is False
+    assert [f.data["frame"] for f in initial[1:]] == [0, 1, 2]
+    assert calls == ["红块"]
+    calls.clear()
+    frames = list(Target(query="红块", locate=locate, link_shots=True).analyze(video))[1:]
     assert calls == ["红块", "红块"]
     assert [f.data["track_id"] for f in frames] == [1, 1, 1, 2, 2, 2]
     assert frames[3].data["state"] == "linked"

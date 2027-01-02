@@ -26,7 +26,7 @@ Locate = Callable[[np.ndarray, str], list[Box]]
 
 class Target:
     name = "video.target"
-    version = "2"
+    version = "3"
 
     def __init__(
         self,
@@ -39,6 +39,7 @@ class Target:
         directory: Path | None = None,
         detector: Session | None = None,
         refine_masks: bool = False,
+        link_shots: bool = False,
     ):
         self.query = query.strip()
         if self.query and locate is None:
@@ -60,6 +61,7 @@ class Target:
         if refine_masks and detector is None:
             raise ValueError("--refine-masks requires --objects")
         self.refine_masks = refine_masks
+        self.link_shots = link_shots
 
     def analyze(self, source: Path) -> Iterator[Finding]:
         # Finalize shot boundaries first, including one-frame flash rejection.
@@ -82,6 +84,8 @@ class Target:
                 continue
             now = item.span.start_us
             while now >= shots[shot].end_us:
+                if reference is not None and not self.link_shots:
+                    return
                 shot += 1
                 previous = mask = None
                 anchor = None
@@ -95,6 +99,8 @@ class Target:
                     kind="observation",
                     data={
                         "query": self.query,
+                        "timeline_start_us": shots[0].start_us,
+                        "link_shots": self.link_shots,
                         "objects": self.detector is not None,
                         "refine_masks": self.refine_masks,
                         "box_xyxy": list(self.box) if self.box else None,

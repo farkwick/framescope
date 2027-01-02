@@ -9,10 +9,8 @@ from framescope.core import Finding, TimeSpan
 from framescope.infrastructure.models.runtime import VisionSession
 from framescope.media import VideoReader
 
-from .cues import read_cues
 from .description import Description, FrameDescription, check_text, describe, describe_frame
 from .events import Observation, observation, plan
-from .review import conflict
 from .sampling import Sample, windows
 
 
@@ -50,7 +48,6 @@ class Semantics:
         *,
         window_us: int = 4_000_000,
         elements: bool = True,
-        studio: bool = False,
     ):
         if window_us <= 0:
             raise ValueError("Expected positive semantic window")
@@ -60,7 +57,6 @@ class Semantics:
         self.session = session
         self.window_us = window_us
         self.elements = elements
-        self.studio = studio
 
     def __call__(self, reader: VideoReader, findings: Iterable[Finding]) -> Iterator[Finding]:
         shots: list[TimeSpan] = []
@@ -68,7 +64,6 @@ class Semantics:
         evidence: dict[int, dict[str, JsonValue]] = {}
         motion: dict[tuple[int, int], dict[str, JsonValue]] = {}
         frames: list[Observation] = []
-        labels: dict[int, str] = {}
         for f in findings:
             yield f
             if f.span is None:
@@ -87,35 +82,13 @@ class Semantics:
                     motion[ts, track] = {
                         k: d[k] for k in ("state", "direction", "speed_px_s", "screen_px_s")
                     }
-            elif f.topic == "video.shot_scale.frame":
-                evidence.setdefault(ts, {})["framing"] = {
-                    k: d[k] for k in ("track_id", "label", "scale", "area_fraction")
-                }
-            elif f.topic == "video.camera_motion.step":
-                evidence.setdefault(ts, {})["camera_to_next"] = {
-                    k: d[k]
-                    for k in (
-                        "mode",
-                        "direction",
-                        "follow_candidate",
-                        "scale_candidate",
-                        "roll_candidate",
-                    )
-                    if k in d
-                }
             elif f.topic == "video.objects.frame":
                 obs = observation(f.span, d)
                 frames.append(obs)
+                if obs.primary is not None:
+                    evidence.setdefault(ts, {})["primary_track_id"] = obs.primary
                 entries = d["instances"]
                 if isinstance(entries, list):
-                    for o in entries:
-                        if isinstance(o, dict):
-                            track, label = (
-                                o.get("track_id"),
-                                o.get("track_label", o.get("label")),
-                            )
-                            if isinstance(track, int) and isinstance(label, str):
-                                labels[track] = label
                     evidence.setdefault(ts, {})["detected"] = [
                         item["label"] for item in entries if isinstance(item, dict)
                     ]
@@ -125,8 +98,7 @@ class Semantics:
         def reference(sample: Sample) -> dict[str, JsonValue]:
             ts = sample.span.start_us
             details = evidence.get(ts, {})
-            framing = details.get("framing")
-            track = framing.get("track_id") if isinstance(framing, dict) else None
+            track = details.get("primary_track_id")
             relative = motion.get((ts, track)) if isinstance(track, int) else None
             return {
                 "primary_motion_to_next": relative,
@@ -144,20 +116,13 @@ class Semantics:
             and all(a.span.end_us == b.span.start_us for a, b in pairwise(frames))
         )
         targets = plan(frames, shots, self.window_us) if dense else {}
-        last_reading = None
-        for shot, pool in windows(reader, shots, peaks, self.window_us, targets):
-            samples = [x for x in pool if x.reason != "reserve"]
+        for shot, samples in windows(reader, shots, peaks, self.window_us, targets):
             anchor = next(x for x in samples if x.reason in ("middle", "motion_peak"))
             groups = batches(samples, anchor, self.max_images)
             for topic, group in groups:
                 details: dict[str, JsonValue] = {}
                 if self.elements and topic == "video.semantics.frame":
                     result, status = describe_frame(self.session, group[0].jpeg)
-                    if self.studio and last_reading != shot:
-                        last_reading = shot
-                        state, cues = read_cues(self.session, group[0].jpeg)
-                        details["cues_status"] = state
-                        details["cues"] = [c.model_dump(mode="json") for c in cues]
                     details["elements_status"] = status
                     if isinstance(result, FrameDescription):
                         details["text_check"] = check_text(self.session, group[0].jpeg, result)
@@ -180,35 +145,4 @@ class Semantics:
                         **details,
                         "evidence": [reference(x) for x in group],
                     },
-                )
-
-                if topic != "video.semantics.window" or not dense:
-                    continue
-                review = conflict(
-                    result.action, frames[group[0].index : group[-1].index + 1], motion, labels
-                )
-                if review is None:
-                    continue
-                reserve = [x for x in pool if x.reason == "reserve"]
-                if reserve:
-                    extra = sorted(
-                        [*reserve, group[-1], group[0]][: self.max_images],
-                        key=lambda x: x.index,
-                    )
-                    review["evidence"] = [reference(x) for x in extra]
-                    try:
-                        review["supplement"] = describe(
-                            self.session, [x.jpeg for x in extra]
-                        ).model_dump(mode="json")
-                    except (RuntimeError, OSError):
-                        review["supplement_status"] = "failed"
-                    else:
-                        review["supplement_status"] = "completed"
-                else:
-                    review["supplement_status"] = "no_new_frames"
-                yield Finding(
-                    topic="video.semantics.review",
-                    kind="inference",
-                    span=span,
-                    data={"model": self.session.model, "shot": shot, **review},
                 )

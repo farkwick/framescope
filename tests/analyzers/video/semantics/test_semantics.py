@@ -115,10 +115,10 @@ def test_primary_motion_uses_track_and_start_time(make_video):
             data={},
         ),
         Finding(
-            topic="video.shot_scale.frame",
+            topic="video.objects.frame",
             kind="inference",
             span=span,
-            data={"track_id": 2, "label": "car", "scale": "full", "area_fraction": 0.3},
+            data={"primary_track_id": 2, "instances": [{"track_id": 2, "label": "car"}]},
         ),
     ]
     for track, direction in [(2, "left"), (1, "right")]:

@@ -35,7 +35,7 @@ def observation(span: TimeSpan, data: dict[str, JsonValue]) -> Observation:
 
 
 def select(frames: list[Observation]) -> dict[int, str]:
-    """At most four additional images per window, plus two verification reserves."""
+    """At most four additional images per window."""
     n = len(frames)
     if n < 4:
         return {}
@@ -84,10 +84,6 @@ def select(frames: list[Observation]) -> dict[int, str]:
     selected = {
         times[i]: choices[i][1] for i in sorted(choices, key=lambda i: -choices[i][0])[:4]
     }
-    for fraction in (1, 2):
-        target = times[0] + (frames[-1].span.end_us - times[0]) * fraction // 3
-        i = min(n - 2, max(1, bisect_left(times, target)))
-        selected.setdefault(times[i], "reserve")
     return selected
 
 

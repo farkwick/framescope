@@ -3,13 +3,11 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from math import isfinite
 
-import cv2
 from pydantic import JsonValue
 
 from framescope.core import Finding, TimeSpan
 from framescope.pipeline import Image
 
-from .compression import artifacts
 from .spatial import measure
 from .temporal import Continuity
 
@@ -21,22 +19,16 @@ class QualityThresholds:
     blur_variance: float = 40
     noise_sigma: float = 12
     freeze_us: int = 500000
-    block_excess: float = 5
-    ringing_fraction: float = 0.25
-    banding_fraction: float = 0.4
     channel_spread: float = 30
 
     def __post_init__(self):
         fractions = (
             self.black_fraction,
             self.clipped_fraction,
-            self.ringing_fraction,
-            self.banding_fraction,
         )
         positive = (
             self.blur_variance,
             self.noise_sigma,
-            self.block_excess,
             self.channel_spread,
         )
         if (
@@ -116,14 +108,8 @@ class Quality:
                 t.blur_variance,
                 candidate="defocus" if m["anisotropy"] < 0.35 else "unspecified",
             )
-        for key, metric, threshold in (
-            ("noise", "noise_sigma", t.noise_sigma),
-            ("blockiness", "block_excess", t.block_excess),
-            ("ringing", "ringing_fraction", t.ringing_fraction),
-            ("banding", "banding_fraction", t.banding_fraction),
-        ):
-            if m[metric] > threshold:
-                add(key, metric, threshold)
+        if m["noise_sigma"] > t.noise_sigma:
+            add("noise", "noise_sigma", t.noise_sigma)
         if m["midtone_fraction"] >= 0.35 and m["channel_spread"] > t.channel_spread:
             add(
                 "color_cast",
@@ -171,12 +157,6 @@ class Quality:
         if not self.frames:
             self.start = image.span.start_us
         m, grid = measure(image)
-        native = image.native_rgb
-        m.update(
-            artifacts(
-                image.gray if native is None else cv2.cvtColor(native, cv2.COLOR_RGB2GRAY)
-            )
-        )
         self.totals.update(m)
         self.temporal.push(image)
         flags = self._flags(m, grid, self.temporal.duplicate)

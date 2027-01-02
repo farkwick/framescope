@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from framescope.core import Analysis, Finding, Report, TimeSpan
 
 from .index import REVIEW_TOPICS, Index, Row
-from .links import context, impact_audio, nearby, phases, sound_context
+from .links import context, phases
 
 
 def event(kind: str, span: TimeSpan, source: Row, **data: JsonValue) -> Finding:
@@ -35,32 +35,8 @@ def sound_events(index: Index) -> Iterator[Finding]:
     for row in index["audio.silence"].rows:
         yield event("silence", row.span, row)
 
-    # Only observed attacks are grouped. Do not infer the sound source.
-    def group(items: list[Row]) -> Finding:
-        peak = max(items, key=lambda x: float(str(x.data["relative_strength"])))
-        return event(
-            "sound",
-            TimeSpan(start_us=items[0].span.start_us, end_us=items[-1].span.end_us),
-            items[0],
-            peak_us=peak.span.start_us,
-            onsets=[x.ref for x in items],
-        )
 
-    batch: list[Row] = []
-    for row in index["audio.onset"].rows:
-        if batch:
-            prev = batch[-1].span.start_us
-            if row.span.start_us - prev > 1_000_000 or any(
-                index["audio.gap"].overlap(TimeSpan(start_us=prev, end_us=row.span.end_us))
-            ):
-                yield group(batch)
-                batch = []
-        batch.append(row)
-    if batch:
-        yield group(batch)
-
-
-def visual(index: Index, limit: int) -> Iterator[Finding]:
+def visual(index: Index) -> Iterator[Finding]:
     for gap in index["video.tracking.gap"].rows:
         track = index.tracks.get(gap.track) if gap.track is not None else None
         yield event(
@@ -94,14 +70,9 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
                 "shot": number,
                 "shot_source": shot.ref,
                 "peak_us": peak,
-                "audio_matches": nearby(index, peak, shot.span, limit)
-                if peak is not None
-                else [],
                 "speech": [s.ref for s in index["audio.speech.segment"].overlap(span)],
                 "context": context(index, span, row.track, number),
             }
-            if evidence := sound_context(index, span):
-                data["audio_context"] = evidence
             if not actions:
                 yield event("motion", span, row, **data)
                 continue
@@ -115,25 +86,8 @@ def visual(index: Index, limit: int) -> Iterator[Finding]:
                             "time_us": m.span.start_us,
                             "peak": m.data["peak"],
                             "turn": m.data["turn"],
-                            "impact_candidate": m.data["impact_candidate"],
-                            "audio_impact_match": impact_audio(
-                                index, m.span.start_us, shot.span, limit
-                            )
-                            if m.data["impact_candidate"]
-                            else None,
                         }
                     )
-            if peak is not None:
-                point = TimeSpan(start_us=peak, end_us=peak + 1)
-                for r in index["video.shot_scale.frame"].overlap(point):
-                    if r.track == row.track:
-                        data["scale_at_peak"] = r.data["scale"]
-                for r in index["video.camera_motion.step"].overlap(point):
-                    data["camera_at_peak"] = {
-                        k: r.data[k]
-                        for k in ("mode", "direction", "scale_candidate", "roll_candidate")
-                        if k in r.data
-                    }
             yield event(
                 "action",
                 span,
@@ -177,52 +131,34 @@ def timeline_alignment(index: Index) -> dict[str, JsonValue] | None:
 
 class TemporalEvents:
     name = "temporal.events"
-    version = "5"
-
-    def __init__(self, *, tolerance_us: int = 120000):
-        if tolerance_us < 0:
-            raise ValueError("Expected non-negative audio alignment tolerance")
-        self.tolerance_us = tolerance_us
+    version = "6"
 
     def fuse(self, report: Report) -> Report:
         """Rebuild just the event layer, including for existing offline reports."""
         base = tuple(a for a in report.analyses if a.analyzer != self.name)
         index = Index(report)
-        events = [*visual(index, self.tolerance_us), *sound_events(index)]
+        events = [*visual(index), *sound_events(index)]
         for shot in index["video.shot"].rows:
-            if index["video.color"].rows:
-                links: list[JsonValue] = []
-                for topic in REVIEW_TOPICS:
-                    for row in index[topic].overlap(shot.span):
-                        links.append(
-                            {
-                                "source": row.ref,
-                                "topic": topic,
-                                "start_us": max(row.span.start_us, shot.span.start_us),
-                                "end_us": min(row.span.end_us, shot.span.end_us),
-                            }
-                        )
-                events.append(
-                    event(
-                        "shot_review",
-                        shot.span,
-                        shot,
-                        shot=index.shots[shot.ref],
-                        evidence=links,
+            links: list[JsonValue] = []
+            for topic in REVIEW_TOPICS:
+                for row in index[topic].overlap(shot.span):
+                    links.append(
+                        {
+                            "source": row.ref,
+                            "topic": topic,
+                            "start_us": max(row.span.start_us, shot.span.start_us),
+                            "end_us": min(row.span.end_us, shot.span.end_us),
+                        }
                     )
+            events.append(
+                event(
+                    "shot_review",
+                    shot.span,
+                    shot,
+                    shot=index.shots[shot.ref],
+                    evidence=links,
                 )
-            evidence = sound_context(index, shot.span)
-            if evidence:
-                events.append(
-                    event(
-                        "shot_audio",
-                        shot.span,
-                        shot,
-                        shot=index.shots[shot.ref],
-                        audio_context=evidence,
-                        context=context(index, shot.span, None, index.shots[shot.ref]),
-                    )
-                )
+            )
 
         def key(f: Finding) -> tuple[int, int, str]:
             assert f.span
@@ -240,7 +176,6 @@ class TemporalEvents:
                 data={
                     "events": len(events),
                     "counts": {k: v for k, v in counts.items()},
-                    "audio_tolerance_us": self.tolerance_us,
                     "timeline_alignment": timeline_alignment(index),
                 },
             )

@@ -1,9 +1,0 @@
-{
-  "name": "autoshot",
-  "version": "77c82ff8-onnx1",
-  "task": "shot-boundary-detection",
-  "backend": "onnx",
-  "license": "MIT (upstream code), checkpoint terms not specified by mirror",
-  "sha256": "399f2afb004bbbe9b5e93b23881fbb58fec8056f383f49abfa9f6b43e5c366d1",
-  "size_bytes": 299557582
-}
